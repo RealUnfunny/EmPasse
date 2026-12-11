@@ -85,45 +85,72 @@ Expected health response:
 }
 ```
 
-Open `http://<homeserver>:8000/docs` for the API browser.
+Open `http://<homeserver>:8000/docs` directly, or `http://empasse.home.arpa/docs` once CoreDNS and Caddy are configured.
 
-## Caddy Reverse Proxy
+## Reverse Proxy (Caddy + CoreDNS)
 
-The compose file already attaches the backend to an external `proxy` network, the same one your `navidrome` stack uses. If Caddy runs as a container on that network, proxy to the container name:
+This setup uses a local domain such as `home.arpa`, resolved by CoreDNS on the homeserver and advertised to clients through Tailscale DNS. This guide uses `empasse.home.arpa`.
+
+### CoreDNS
+
+Add an `A` record to the same CoreDNS zone that serves your other services, for example `music.home.arpa`. Use the same kind of address those records already use, typically the homeserver's LAN IP. Tailscale subnet routing makes that LAN address reachable from other tailnet devices.
+
+With the `hosts` plugin:
+
+```text
+hosts {
+    192.168.1.10  empasse.home.arpa
+    fallthrough
+}
+```
+
+With a zone file:
+
+```text
+empasse.home.arpa. 300 IN A 192.168.1.10
+```
+
+Replace `192.168.1.10` with the homeserver's LAN IP (the same address your other `home.arpa` records use), then restart CoreDNS.
+
+### Caddy
+
+The compose file attaches the backend to the external `proxy` network. If Caddy runs as a container on that network, proxy to the container name:
 
 ```caddy
-empasse.<your-tailnet>.ts.net {
+empasse.home.arpa {
+    tls internal
     reverse_proxy empasse-backend:8000
 }
 ```
 
-If the `proxy` network does not exist yet, create it once:
-
-```bash
-docker network create proxy
-```
-
-If Caddy runs directly on the host instead of in a container, proxy to the published port instead:
+If Caddy runs directly on the host, proxy to the published port:
 
 ```caddy
-empasse.<your-tailnet>.ts.net {
+empasse.home.arpa {
+    tls internal
     reverse_proxy 127.0.0.1:8000
 }
 ```
 
-Then reload Caddy:
+Keep `tls internal` only if your existing Navidrome block uses Caddy's local CA; if `tls internal` is already a global option, omit it per site. Reload Caddy after editing:
 
 ```bash
 sudo caddy reload --config /etc/caddy/Caddyfile
 ```
 
-WebSocket upgrades need no extra Caddy configuration. `reverse_proxy` handles `Upgrade` automatically.
+The `proxy` network must already exist (Navidrome uses it). If it does not:
+
+```bash
+docker network create proxy
+```
+
+WebSocket upgrades need no extra Caddy configuration; `reverse_proxy` handles `Upgrade` automatically.
 
 If you use `caddy-docker-proxy` instead of a Caddyfile, add labels to the `backend` service:
 
 ```yaml
     labels:
-      caddy: empasse.<your-tailnet>.ts.net
+      caddy: empasse.home.arpa
       caddy.reverse_proxy: "{{upstreams 8000}}"
 ```
 
@@ -143,8 +170,10 @@ Three MQTT users are provisioned in `docker/mosquitto/config/passwd`:
 The plaintext passwords are in `docker/.env` and `fastapi/.env`. Read them with:
 
 ```bash
-grep MQTT_PASSWORD /home/aryan/Empasse_Backend/docker/.env
+grep MQTT_ /home/aryan/Empasse_Backend/docker/.env
 ```
+
+The ESP32 nodes use `MQTT_NODE_PASSWORD`; dashboards use `MQTT_VIEWER_PASSWORD`.
 
 To rotate a password:
 
@@ -220,14 +249,20 @@ Junction ESP32  ---- MQTT over Tailscale ---->  Mosquitto  ---->  FastAPI
       +---------------- command topic <---- /v1/commands/<id> <------+
 ```
 
-The ESP32s never touch the public internet. They connect to `mqtt://<homeserver-tailscale-ip>:1883`, which Tailscale encrypts and authenticates. Do not expose port `1883` on your router.
+The ESP32s connect directly to Mosquitto on port `1883`. They do not go through Caddy and do not use the public internet.
+
+ESP32s cannot run Tailscale natively, so the address depends on where the node is:
+
+- Same LAN as the homeserver: use the homeserver's LAN IP, for example `mqtt://192.168.1.10:1883`.
+- Remote from the homeserver: put a small Tailscale-capable Linux gateway (Raspberry Pi, laptop, or phone hotspot) next to the nodes and forward TCP `1883` to the homeserver's Tailscale IP, for example `socat TCP-LISTEN:1883,fork TCP:100.x.y.z:1883`. The ESP32 then connects to the gateway on its local network.
+- Do not expose port `1883` directly on your router.
 
 ## ESP32 Connection
 
-Use MQTT 3.1.1 and the `node` credentials:
+Use MQTT 3.1.1 and the `node` credentials. `mqtt_host` is the LAN IP of the homeserver, or the LAN IP of the Tailscale gateway in front of it:
 
 ```c
-const char *mqtt_host = "<homeserver-tailscale-ip>";
+const char *mqtt_host = "<homeserver-lan-ip-or-gateway-lan-ip>";
 const uint16_t mqtt_port = 1883;
 const char *mqtt_user = "node";
 const char *mqtt_pass = "<node-password-from-.env>";
@@ -341,6 +376,6 @@ docker run --rm \
 
 MQTT connects but no ESP32 traffic arrives: confirm the device is on the tailnet, uses port `1883`, and publishes under the exact prefix `foBSPq1BcVpgvFhcED08`.
 
-The map UI does not update: connect to `ws://<homeserver>:8000/ws` and confirm the health endpoint reports `mqtt_connected: true`.
+The map UI does not update: connect to `ws://empasse.home.arpa/ws` (or `ws://<homeserver>:8000/ws`) and confirm the health endpoint reports `mqtt_connected: true`.
 
 ntfy does not reach a phone: install the ntfy app and subscribe to topic `foBSPq1BcVpgvFhcED08`. Anyone who knows the topic can read it, so no personal data is sent.
