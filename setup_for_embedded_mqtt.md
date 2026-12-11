@@ -4,14 +4,26 @@ Audience: the next agent (or teammate) implementing the ESP32 side of EmPasse. R
 
 ---
 
+## ⚠️ STATUS UPDATE (2026-12-12) — BACKEND MQTT PLAN SCRAPPED
+
+**The backend/MQTT link is a failed feature. Do not build firmware against it right now.**
+
+- All ESP-to-backend connectivity paths were attempted/considered (direct LAN, laptop Tailscale gateway with `socat`, laptop hotspot + NAT forwarding, Tailscale Funnel) and abandoned for this demo. The gateway-laptop hotspot path in particular failed in practice (NetworkManager/dnsmasq `CAP_CHOWN` failure, clients could not reliably join/get DHCP).
+- **Pivot:** sacrifice one ESP32 to act as the standalone hub/controller for the whole demo ("one ESP does everything") — local RF reception, traffic phase control, and serving the local web/console UI. No homeserver, Mosquitto, FastAPI, Caddy, or CoreDNS in the demo path.
+- Everything below this banner is retained **only as an archived reference** in case the backend link is revived later. Its topics/payloads are no longer the active contract.
+- The backend service itself still works standalone (verified from a laptop: `mqtt_connected: true`, event publish/persist verified) — only the ESP-to-backend network path is scrapped.
+
+---
+
 ## 0. TL;DR
 
+- **ACTIVE PLAN:** standalone single-ESP hub, local RF + local HTTP console. No backend MQTT. See status banner above.
 - `firmware/` is currently stubs. The working prototypes live in `Files/Firmware/OBU_TOKENMAX.cpp` and `Files/Firmware/OMG_DUDE_RSU.cpp`. They use **nRF24 RF + Serial/HTTP**, not MQTT.
-- The backend already speaks MQTT. Your job is to give the ESP32s a real MQTT client and map the prototype state into the backend's topic/payload contract.
-- **ESP32s do not run Tailscale.** They connect to Mosquitto on port `1883` over a network path that reaches the homeserver (LAN, or a Tailscale gateway laptop).
+- ~~The backend already speaks MQTT. Your job is to give the ESP32s a real MQTT client and map the prototype state into the backend's topic/payload contract.~~ **Superseded by the pivot above.**
+- **ESP32s do not run Tailscale.** (Archived note: they would have connected to Mosquitto on port `1883` over a network path reaching the homeserver.)
 - Do **not** use Tailscale Funnel for MQTT. Funnel is HTTP/HTTPS-only and public.
-- Put shared MQTT code in `firmware/lib/empasse_mqtt/`, not duplicated in each `main.cpp`.
-- Use numeric `junction_id` / `vehicle_id` in payloads. The backend parses them as integers.
+- Put shared code in `firmware/lib/`, not duplicated in each `main.cpp`.
+- Use numeric `junction_id` / `vehicle_id` in payloads if the MQTT contract is ever revived. The backend parses them as integers.
 
 ---
 
