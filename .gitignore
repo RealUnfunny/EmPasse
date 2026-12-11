@@ -1,0 +1,13 @@
+.env
+**/.env
+!**/.env.example
+*.db
+*.db-journal
+**/__pycache__/
+*.py[cod]
+.venv/
+**/.venv/
+.stfolder/
+.stversions/
+backend/fastapi/data/*
+!backend/fastapi/data/.gitkeep

@@ -1,0 +1,7 @@
+*
+!fastapi
+!fastapi/**
+fastapi/.env
+fastapi/data
+**/__pycache__
+**/*.pyc

@@ -1,0 +1,13 @@
+user dispatcher
+topic readwrite foBSPq1BcVpgvFhcED08/#
+topic read $SYS/#
+
+user node
+topic write foBSPq1BcVpgvFhcED08/events
+topic write foBSPq1BcVpgvFhcED08/junctions/+/status
+topic write foBSPq1BcVpgvFhcED08/junctions/+/state
+topic write foBSPq1BcVpgvFhcED08/vehicles/+/position
+topic read foBSPq1BcVpgvFhcED08/junctions/+/command
+
+user viewer
+topic read foBSPq1BcVpgvFhcED08/#
