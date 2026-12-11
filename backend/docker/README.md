@@ -89,7 +89,21 @@ Open `http://<homeserver>:8000/docs` for the API browser.
 
 ## Caddy Reverse Proxy
 
-If Caddy runs directly on the host, add a block to your Caddyfile:
+The compose file already attaches the backend to an external `proxy` network, the same one your `navidrome` stack uses. If Caddy runs as a container on that network, proxy to the container name:
+
+```caddy
+empasse.<your-tailnet>.ts.net {
+    reverse_proxy empasse-backend:8000
+}
+```
+
+If the `proxy` network does not exist yet, create it once:
+
+```bash
+docker network create proxy
+```
+
+If Caddy runs directly on the host instead of in a container, proxy to the published port instead:
 
 ```caddy
 empasse.<your-tailnet>.ts.net {
@@ -103,48 +117,17 @@ Then reload Caddy:
 sudo caddy reload --config /etc/caddy/Caddyfile
 ```
 
-If Caddy runs as a container on a shared Docker network, create the network once:
-
-```bash
-docker network create caddy
-```
-
-Then attach the backend to it by adding this to `docker/docker-compose.yml` under the `backend` service:
-
-```yaml
-    networks:
-      - default
-      - caddy
-```
-
-and this at the bottom of the file:
-
-```yaml
-networks:
-  caddy:
-    external: true
-```
-
-Caddy can then proxy to `empasse-backend:8000` on that network. Keep or remove the published `8000` port depending on whether you need direct access from the tailnet.
-
 WebSocket upgrades need no extra Caddy configuration. `reverse_proxy` handles `Upgrade` automatically.
 
-If you use `caddy-docker-proxy` instead of a Caddyfile, keep the backend on the shared `caddy` network and add labels to the `backend` service:
+If you use `caddy-docker-proxy` instead of a Caddyfile, add labels to the `backend` service:
 
 ```yaml
-    networks:
-      - default
-      - caddy
     labels:
       caddy: empasse.<your-tailnet>.ts.net
       caddy.reverse_proxy: "{{upstreams 8000}}"
 ```
 
-```yaml
-networks:
-  caddy:
-    external: true
-```
+The backend already joins the `proxy` network, so no extra network configuration is needed.
 
 
 ## Mosquitto Credentials
