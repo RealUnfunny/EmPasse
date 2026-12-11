@@ -5,6 +5,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ambulance On-Board Unit - Full-Screen Map View</title>
+  <!-- Warm up the CDN/map origins before the blocking requests below -->
+  <link rel="preconnect" href="https://api.mapbox.com" crossorigin>
+  <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+  <link rel="preconnect" href="https://basemaps.cartocdn.com" crossorigin>
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Mapbox GL JS & CSS -->
@@ -193,7 +197,6 @@
       z-index: 35;
       overflow: hidden;
       transition:
-        left 0.34s cubic-bezier(0.22, 1, 0.36, 1),
         transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
         width 0.38s cubic-bezier(0.22, 1, 0.36, 1),
         box-shadow 0.38s ease,
@@ -217,8 +220,7 @@
     }
 
     body.compact-menu-open header#dynamicIslandHeader {
-      left: 0.85rem;
-      transform: translateX(0);
+      transform: translateX(calc(0.85rem - 50vw));
     }
 
     .island-view {
@@ -550,9 +552,15 @@
           </div>
 
           <div class="flex items-center gap-2 shrink-0">
-            <button type="button" id="btnCameraLockToggle" onclick="toggleCameraFollowLock()"
+            <button type="button" id="btnCameraLockToggle" onclick="toggle3DView()" aria-pressed="true"
               class="liquid-pill-active px-3 h-8 rounded-xl text-white flex items-center justify-center shrink-0 text-[11px] font-mono font-bold"
-              title="Toggle 3D / 2D View">3D</button>
+              title="Toggle 3D View">3D</button>
+
+            <button type="button" id="btnCameraRecenter" onclick="toggleCameraRecenter()" aria-pressed="true"
+              class="liquid-pill-active w-8 h-8 rounded-xl text-white flex items-center justify-center shrink-0"
+              title="Stop following the ambulance (free-look)">
+              <i class="fa-solid fa-location-arrow text-xs"></i>
+            </button>
 
             <button type="button" id="btnToggleObuMapTheme" onclick="toggleObuMapTheme()"
               class="liquid-pill w-8 h-8 rounded-xl text-zinc-200 hover:text-white flex items-center justify-center shrink-0"
@@ -807,17 +815,6 @@
     const INITIAL_START_COORD = [12.9562, 77.7011];
     const INITIAL_START_STREET = 'HAL Old Airport Road, Near Marathahalli Bridge, Bengaluru';
 
-    // =========================================================================
-    // STATE VARIABLES & HARDWARE LINKAGE
-    // =========================================================================
-    let mapboxMap = null;
-    let isDarkMapTheme = true;
-    let lightMode = 'STROBE';
-    let isAmbulanceStuck = false;
-    let isObuTerminalOpen = false;
-    let activeCompactMenu = null;
-    let isClinicalSideWindowOpen = false;
-
     const HOSPITALS_DB = [
       {
         id: 'manipal_old_airport',
@@ -900,6 +897,17 @@
       5: 'LEVEL 5 - RESUSCITATION'
     };
 
+    // =========================================================================
+    // STATE VARIABLES & HARDWARE LINKAGE
+    // =========================================================================
+    let mapboxMap = null;
+    let isDarkMapTheme = true;
+    let lightMode = 'STROBE';
+    let isAmbulanceStuck = false;
+    let isObuTerminalOpen = false;
+    let activeCompactMenu = null;
+    let isClinicalSideWindowOpen = false;
+
     // Hardware & Terminal Bridge State
     let obuBrokerMode = localStorage.getItem('gc_obu_broker_mode') || 'SERVER';
     let obuAmbulanceId = localStorage.getItem('gc_obu_amb_id') || 'KA-01-ALS-01';
@@ -918,6 +926,7 @@
     let stuckActivatedTimestamp = 0;
     let lastHardwareJsonSyncKey = '';
     let lastHardwareJsonSyncMs = 0;
+    let serialWriteQueuePromise = Promise.resolve();
     const obuFleetChannel = ('BroadcastChannel' in window) ? new BroadcastChannel('gcor_fleet_telemetry') : null;
     if (obuFleetChannel) {
       obuFleetChannel.onmessage = function (ev) {
@@ -949,7 +958,19 @@
         const nextStyle = isDarkMapTheme
           ? window.APP_CONFIG.MAPBOX_STYLE_URL
           : window.APP_CONFIG.MAPBOX_3D_STYLE_URL;
+        try {
+          if (mapboxMap.getLayer('threejs-3d-vehicle-layer')) {
+            mapboxMap.removeLayer('threejs-3d-vehicle-layer');
+          }
+        } catch (e) {}
+        threeVehicleState.ambulanceGroup = null;
+        threeVehicleState.beaconRedMesh = null;
+        threeVehicleState.beaconBlueMesh = null;
+        threeVehicleLayer = null;
+        let routeRestored = false;
         const restoreObuRouteAfterStyle = function () {
+          if (routeRestored) return;
+          routeRestored = true;
           drawActiveRouteOnMapbox(true);
         };
         mapboxMap.once('style.load', restoreObuRouteAfterStyle);
@@ -967,13 +988,16 @@
     let hospitalMarker = null;
     let activeRouteGeometry = [];
     let activeRouteCumulativeMeters = [];
+    let activeRouteStreetSegments = [];
     let activeRouteTotalMeters = 0;
     let routeDistanceTraveledMeters = 0;
+    let routeTravelElapsedSec = 0;
     let currentAmbulanceHeading = 0;
     let smoothedCameraBearing = 0;
     let smoothedCameraCenter = null;
     let lastSimFrameTime = null;
-    let isCameraLockedToAmbulance = true;
+    let is3DViewActive = true;
+    let isCameraFollowingAmbulance = true;
     let isTransitioning3DView = false;
     let currentDynamicSpeedKmh = 54;
     let isManeuverIslandShown = false;
@@ -1019,6 +1043,7 @@
 
     document.addEventListener('DOMContentLoaded', function () {
       initMapboxMap();
+      updateCameraControlButtons();
       startAmbulanceRealTimeLoop();
       renderQuickHospitalList();
       renderSelectedRequirements();
@@ -1030,7 +1055,7 @@
       setInterval(updateClock, 1000);
       setInterval(simulateLiveVitals, 2800);
       setInterval(pollObuHostStatusFallback, 1000);
-      setInterval(broadcastObuTelemetryPacket, 250);
+      setInterval(() => broadcastObuTelemetryPacket(false), 500);
 
       document.addEventListener('click', function (e) {
         const destInput = document.getElementById('destinationSearchInput');
@@ -1078,7 +1103,7 @@
           obuSocketConnected = true;
           updateObuTermLinkStatus();
           appendObuTerm(`[WS] Connected to backend server: ${obuBackendWsUrl}`, 'text-emerald-300 font-semibold');
-          broadcastObuTelemetryPacket();
+          broadcastObuTelemetryPacket(true);
         };
         obuSocket.onmessage = (evt) => {
           appendObuTerm(`[WS-RX] ${evt.data}`, 'text-sky-300');
@@ -1113,6 +1138,10 @@
         updateObuTermLinkStatus();
         appendObuTerm('[USB] Hardware OBU linked at 115200 baud.', 'text-emerald-300 font-bold');
 
+        // Immediately sync current light mode and state to the newly linked hardware
+        await sendToObuHardware(`lights ${lightMode.toLowerCase()}`);
+        broadcastObuTelemetryPacket(true);
+
         const textDecoder = new TextDecoderStream();
         obuSerialPort.readable.pipeTo(textDecoder.writable);
         const reader = textDecoder.readable.getReader();
@@ -1146,6 +1175,7 @@
             appendObuTerm(`[USB] Read closed: ${readErr.message}`, 'text-zinc-400');
           } finally {
             obuUsbConnected = false;
+            obuSerialWriter = null;
             updateObuTermLinkStatus();
           }
         })();
@@ -1156,8 +1186,6 @@
 
     function parsePlainTextWifiLine(line) {
       if (!line || line.startsWith('{')) return;
-      // Match common ESP32 Wi-Fi scan formats printed to terminal:
-      // e.g. "[WIFI] 1: MyNetwork (-58 dBm) *" or "1: MyNetwork (-62 dBm)" or "SSID: MyNetwork | RSSI: -55"
       const m1 = line.match(/(?:\[WIFI[^\]]*\]\s*)?\d+[:.)]\s*(.+?)\s*\((-?\d+)\s*dBm\)/i);
       const m2 = line.match(/SSID:\s*([^|,\r\n]+)(?:.*?RSSI:\s*(-?\d+))?/i);
       let ssid = '';
@@ -1204,8 +1232,14 @@
           localStorage.setItem('gc_obu_wifi_host', obuWifiHostUrl);
           updateObuTermLinkStatus();
         }
-        if (obj.lights && ['OFF', 'STROBE', 'FLOOD'].includes(String(obj.lights).toUpperCase())) {
-          setLightMode(String(obj.lights).toUpperCase(), false);
+        if (obj.rsu_ip && obj.rsu_ip !== '0.0.0.0') {
+          rsuWifiHostUrl = 'http://' + obj.rsu_ip;
+          localStorage.setItem('gc_rsu_wifi_host', rsuWifiHostUrl);
+        }
+        const incomingLight = obj.lights || obj.light_mode;
+        if (incomingLight && ['OFF', 'STROBE', 'FLOOD'].includes(String(incomingLight).toUpperCase())) {
+          setLightMode(String(incomingLight).toUpperCase(), false);
+          broadcastObuTelemetryPacket(false);
         }
         // Auto-resolve OBU Stuck state when RSU clears stuck override after ambulance passes
         if (isAmbulanceStuck) {
@@ -1228,35 +1262,80 @@
     }
 
     async function sendToObuHardware(cmdStr) {
-      let hwCmd = (cmdStr || '').trim();
-      if (!hwCmd) return;
-      const lowerCheck = hwCmd.toLowerCase();
-      if (lowerCheck === 'lights off') hwCmd = 'mode off';
-      else if (lowerCheck === 'lights strobe') hwCmd = 'mode strobe';
-      else if (lowerCheck === 'lights flood') hwCmd = 'mode flood';
+      const rawCmd = (cmdStr || '').trim();
+      if (!rawCmd) return;
+      const lowerCheck = rawCmd.toLowerCase();
+
+      // Map UI lightbar commands to ESP32 OBU firmware CLI (`mode off` / `mode strobe` / `mode flood`)
+      let hwCmd = rawCmd;
+      if (lowerCheck === 'lights off' || lowerCheck === 'mode off') {
+        hwCmd = 'mode off';
+      } else if (lowerCheck === 'lights strobe' || lowerCheck === 'mode strobe') {
+        hwCmd = 'mode strobe';
+      } else if (lowerCheck === 'lights flood' || lowerCheck === 'mode flood') {
+        hwCmd = 'mode flood';
+      }
 
       if (obuUsbConnected && obuSerialWriter) {
-        try {
-          const enc = new TextEncoder();
-          await obuSerialWriter.write(enc.encode(hwCmd + '\n'));
-          if (!hwCmd.startsWith('JSON:')) {
-            appendObuTerm(`[USB-TX] ${hwCmd}`, 'text-white font-semibold');
+        const lineToSend = hwCmd + '\n';
+        const isJsonPacket = hwCmd.startsWith('JSON:');
+        serialWriteQueuePromise = serialWriteQueuePromise.then(async () => {
+          if (!obuUsbConnected || !obuSerialWriter) return;
+          try {
+            const enc = new TextEncoder();
+            await obuSerialWriter.write(enc.encode(lineToSend));
+            if (!isJsonPacket) {
+              appendObuTerm(`[USB-TX] ${hwCmd}`, 'text-white font-semibold');
+            }
+            // Brief pacing delay so ESP32 UART RX buffer processes each line cleanly
+            await new Promise(r => setTimeout(r, 35));
+          } catch (e) {
+            appendObuTerm(`[USB-ERR] ${e.message}`, 'text-red-400');
           }
-        } catch (e) {
-          appendObuTerm(`[USB-ERR] ${e.message}`, 'text-red-400');
-        }
+        });
       }
+
       if (obuSocketConnected && obuSocket && obuSocket.readyState === WebSocket.OPEN) {
-        obuSocket.send(JSON.stringify({
+        const wsPayload = {
           type: 'OBU_CMD',
           ambulance_id: obuAmbulanceId,
           cmd: hwCmd,
           mode: obuBrokerMode
-        }));
+        };
+        if (lowerCheck.startsWith('lights ') || lowerCheck === 'mode off' || lowerCheck === 'mode strobe' || lowerCheck === 'mode flood') {
+          wsPayload.lights = lightMode;
+          wsPayload.light_mode = lightMode;
+        }
+        obuSocket.send(JSON.stringify(wsPayload));
       }
+
       if (obuWifiHostUrl) {
         try {
-          await fetch(`${obuWifiHostUrl}/api/cmd?c=${encodeURIComponent(hwCmd)}`);
+          if (lowerCheck === 'lights off' || lowerCheck === 'mode off') {
+            fetch(`${obuWifiHostUrl}/api/lights?mode=OFF`).catch(() => {});
+          } else if (lowerCheck === 'lights strobe' || lowerCheck === 'mode strobe') {
+            fetch(`${obuWifiHostUrl}/api/lights?mode=STROBE`).catch(() => {});
+          } else if (lowerCheck === 'lights flood' || lowerCheck === 'mode flood') {
+            fetch(`${obuWifiHostUrl}/api/lights?mode=FLOOD`).catch(() => {});
+          } else if (lowerCheck === 'stuck on' || lowerCheck === 'stuck off') {
+            fetch(`${obuWifiHostUrl}/api/stuck?active=${lowerCheck === 'stuck on' ? '1' : '0'}`).catch(() => {});
+          } else if (lowerCheck.startsWith('severity ')) {
+            fetch(`${obuWifiHostUrl}/api/severity?level=${encodeURIComponent(lowerCheck.slice(9).trim())}`).catch(() => {});
+          } else if (lowerCheck === 'mode host') {
+            fetch(`${obuWifiHostUrl}/api/mode?set=HOST`).catch(() => {});
+          } else if (lowerCheck === 'mode server') {
+            fetch(`${obuWifiHostUrl}/api/mode?set=SERVER`).catch(() => {});
+          }
+          fetch(`${obuWifiHostUrl}/api/cmd?c=${encodeURIComponent(hwCmd)}`).catch(() => {});
+        } catch (e) {}
+      }
+
+      if ((lowerCheck === 'stuck on' || lowerCheck === 'stuck off') && rsuWifiHostUrl) {
+        try {
+          const activeFlag = lowerCheck === 'stuck on' ? '1' : '0';
+          const locText = obuTelemetryDomCache.street?.textContent?.trim() || INITIAL_START_STREET;
+          const stuckQuery = `${rsuWifiHostUrl}/api/stuck?active=${activeFlag}&amb_id=${encodeURIComponent(obuAmbulanceId)}&loc=${encodeURIComponent(locText)}&dest=${encodeURIComponent(activeHospital.name)}`;
+          fetch(stuckQuery).catch(() => {});
         } catch (e) {}
       }
     }
@@ -1267,7 +1346,10 @@
 
       if (isAmbulanceStuck && rsuWifiHostUrl) {
         try {
-          const rsuRes = await fetch(`${rsuWifiHostUrl}/api/state`);
+          let rsuRes = await fetch(`${rsuWifiHostUrl}/api/state`);
+          if (!rsuRes.ok) {
+            rsuRes = await fetch(`${rsuWifiHostUrl}/api/status`);
+          }
           if (rsuRes.ok) {
             const rsuData = await rsuRes.json();
             handleInboundObuHardwareJson(JSON.stringify(rsuData));
@@ -1278,13 +1360,24 @@
       if (obuBrokerMode !== 'HOST' && obuSocketConnected) return;
       if (!obuWifiHostUrl) return;
       try {
-        const res = await fetch(`${obuWifiHostUrl}/api/status`);
+        let res = await fetch(`${obuWifiHostUrl}/api/status`);
+        if (!res.ok) {
+          res = await fetch(`${obuWifiHostUrl}/api/state`);
+        }
         if (res.ok) {
           const data = await res.json();
           handleInboundObuHardwareJson(JSON.stringify(data));
         }
       } catch (e) {}
     }
+
+    // Cached once: this packet is produced every 250 ms.
+    const obuTelemetryDomCache = {
+      hr: document.getElementById('vitalHr'),
+      spo2: document.getElementById('vitalSpo2'),
+      bp: document.getElementById('vitalBp'),
+      street: document.getElementById('currentStreetName')
+    };
 
     function broadcastObuTelemetryPacket(forceHardwareSync = false) {
       const waypoints = activeHospital.routeWaypoints || [];
@@ -1297,14 +1390,14 @@
         : null;
       const curLat = pose ? pose.lngLat[1] : currentWp.coord[0];
       const curLng = pose ? pose.lngLat[0] : currentWp.coord[1];
-      const hr = document.getElementById('vitalHr')?.textContent || '114';
-      const spo2 = document.getElementById('vitalSpo2')?.textContent || '94%';
-      const bp = document.getElementById('vitalBp')?.textContent || '142/90';
+      const hr = obuTelemetryDomCache.hr?.textContent || '114';
+      const spo2 = obuTelemetryDomCache.spo2?.textContent || '94%';
+      const bp = obuTelemetryDomCache.bp?.textContent || '142/90';
 
       const payload = {
         type: 'AMBULANCE_TELEMETRY',
         ambulance_id: obuAmbulanceId,
-        location: document.getElementById('currentStreetName')?.textContent?.trim() || currentWp.street,
+        location: obuTelemetryDomCache.street?.textContent?.trim() || currentWp.street,
         destination: activeHospital.name,
         origin_coords: `${curLat.toFixed(5)}, ${curLng.toFixed(5)}`,
         dest_coords: `${activeHospital.coord[0].toFixed(5)}, ${activeHospital.coord[1].toFixed(5)}`,
@@ -1312,6 +1405,7 @@
         vitals: `HR ${hr} | SpO2 ${spo2} | BP ${bp}${selectedRequirements.length ? ' | ' + selectedRequirements.join(', ') : ''}`,
         sos: lightMode !== 'OFF' ? 'EMERGENCY SOS ACTIVE' : 'STANDBY',
         lights: lightMode,
+        light_mode: lightMode,
         is_stuck: isAmbulanceStuck,
         aes_verified: true,
         obu_wifi_host: obuWifiHostUrl,
@@ -1324,8 +1418,17 @@
       if (obuSocketConnected && obuSocket && obuSocket.readyState === WebSocket.OPEN) {
         obuSocket.send(JSON.stringify(payload));
       }
+      if (obuWifiHostUrl) {
+        try {
+          fetch(`${obuWifiHostUrl}/api/telemetry`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          }).catch(() => {});
+        } catch (e) {}
+      }
 
-      // Sync compact JSON payload to OBU ESP32 firmware
+      // Sync compact JSON payload to OBU ESP32 firmware over USB Serial & HTTP POST
       const hwStateObj = {
         location: payload.location.slice(0, 48),
         destination: payload.destination.slice(0, 48),
@@ -1333,12 +1436,14 @@
         dest_coords: payload.dest_coords,
         vitals: `HR ${hr} SpO2 ${spo2}`,
         sos: payload.sos,
+        lights: lightMode,
         light_mode: lightMode,
+        severity: currentSeverity,
         is_stuck: isAmbulanceStuck
       };
       const hwSyncKey = `${hwStateObj.destination}|${hwStateObj.dest_coords}|${hwStateObj.light_mode}|${hwStateObj.is_stuck}|${currentSeverity}`;
       const nowMs = Date.now();
-      if (forceHardwareSync || hwSyncKey !== lastHardwareJsonSyncKey || (nowMs - lastHardwareJsonSyncMs >= 1500)) {
+      if (forceHardwareSync || hwSyncKey !== lastHardwareJsonSyncKey || (nowMs - lastHardwareJsonSyncMs >= 3000)) {
         lastHardwareJsonSyncKey = hwSyncKey;
         lastHardwareJsonSyncMs = nowMs;
         sendToObuHardware('JSON:' + JSON.stringify(hwStateObj));
@@ -1383,7 +1488,6 @@
         } catch (e) {}
       }
 
-      // If hardware USB/WS streams plain-text networks into scannedWifiNetworks, wait briefly then fallback if empty
       setTimeout(() => {
         isWifiScanInProgress = false;
         if (scannedWifiNetworks.length > 0) {
@@ -1420,7 +1524,14 @@
           document.getElementById('obuWifiPassInput').focus();
         };
         const bars = net.rssi > -60 ? '▂▄▆█' : (net.rssi > -72 ? '▂▄▆' : '▂▄');
-        row.innerHTML = `<span class="font-bold text-white truncate">${net.ssid}</span><span class="text-[10px] font-mono text-zinc-400 shrink-0">${bars} (${net.rssi} dBm)</span>`;
+        const ssidEl = document.createElement('span');
+        ssidEl.className = 'font-bold text-white truncate';
+        ssidEl.textContent = net.ssid;
+        const metaEl = document.createElement('span');
+        metaEl.className = 'text-[10px] font-mono text-zinc-400 shrink-0';
+        metaEl.textContent = `${bars} (${net.rssi} dBm)`;
+        row.appendChild(ssidEl);
+        row.appendChild(metaEl);
         list.appendChild(row);
       });
     }
@@ -1460,6 +1571,12 @@
           }
         });
       }
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && isObuTerminalOpen) {
+          e.preventDefault();
+          toggleObuTerminal();
+        }
+      });
       updateObuTermLinkStatus();
       connectObuBackend();
       appendObuTerm('Ambulance OBU Telemetry Shell initialized. Type "help" for available commands.', 'text-sky-300');
@@ -1495,6 +1612,9 @@
       line.className = cls;
       line.textContent = text;
       out.appendChild(line);
+      while (out.childElementCount > 500) {
+        out.firstElementChild.remove();
+      }
       out.scrollTop = out.scrollHeight;
     }
 
@@ -1508,7 +1628,7 @@
         const out = document.getElementById('obuTermOutput');
         if (out) out.innerHTML = '';
       } else if (lower === 'help') {
-        appendObuTerm('Commands: mode server | mode host | status | telemetry | step | stuck | wifi scan | obu ip <url> | backend <ws_url> | lights <off|strobe|flood> | clear', 'text-zinc-300');
+        appendObuTerm('Commands: mode server | mode host | status | telemetry | step | stuck | wifi scan | obu ip <url> | rsu ip <url> | backend <ws_url> | lights <off|strobe|flood> | clear', 'text-zinc-300');
       } else if (lower === 'mode host') {
         setObuBrokerMode('HOST', true);
       } else if (lower === 'mode server') {
@@ -1531,10 +1651,20 @@
         obuWifiHostUrl = cmd.slice(7).trim();
         localStorage.setItem('gc_obu_wifi_host', obuWifiHostUrl);
         appendObuTerm(`[WIFI] OBU host set to ${obuWifiHostUrl}`, 'text-white font-semibold');
+      } else if (lower.startsWith('rsu ip ')) {
+        rsuWifiHostUrl = cmd.slice(7).trim();
+        localStorage.setItem('gc_rsu_wifi_host', rsuWifiHostUrl);
+        sendToObuHardware(`set rsuip ${rsuWifiHostUrl}`);
+        sendToObuHardware('save');
+        appendObuTerm(`[WIFI] RSU host set to ${rsuWifiHostUrl}`, 'text-white font-semibold');
       } else if (lower.startsWith('backend ')) {
         obuBackendWsUrl = cmd.slice(8).trim();
         localStorage.setItem('gc_void_backend_ws', obuBackendWsUrl);
         connectObuBackend();
+      } else if (lower === 'mode off' || lower === 'mode strobe' || lower === 'mode flood') {
+        const modeArg = lower.slice(5).trim().toUpperCase();
+        setLightMode(modeArg);
+        appendObuTerm(`[LIGHTS] Lightbar mode set to ${modeArg}.`, 'text-sky-300');
       } else if (lower.startsWith('lights ')) {
         const modeArg = lower.slice(7).trim().toUpperCase();
         if (['OFF', 'STROBE', 'FLOOD'].includes(modeArg)) {
@@ -1568,7 +1698,7 @@
         }
       }
       sendToObuHardware(`severity ${level}`);
-      broadcastObuTelemetryPacket();
+      broadcastObuTelemetryPacket(true);
     }
 
     function syncCriticalityWithRequirements() {
@@ -1644,7 +1774,7 @@
       renderClinicalSideWindowButtons();
       syncCriticalityWithRequirements();
       sendToObuHardware(`req add ${reqText}`);
-      broadcastObuTelemetryPacket();
+      broadcastObuTelemetryPacket(true);
     }
 
     function removeClinicalRequirement(reqText, evt) {
@@ -1656,7 +1786,7 @@
       renderClinicalSideWindowButtons();
       syncCriticalityWithRequirements();
       sendToObuHardware(`req remove ${reqText}`);
-      broadcastObuTelemetryPacket();
+      broadcastObuTelemetryPacket(true);
     }
 
     function renderSelectedRequirements() {
@@ -1990,6 +2120,7 @@
       activeHospital = customTarget;
       currentWaypointIndex = 0;
       activeRouteGeometry = [];
+      activeRouteStreetSegments = [];
       routeDistanceTraveledMeters = 0;
 
       document.getElementById('destinationSearchInput').value = customTarget.name;
@@ -2015,6 +2146,7 @@
       activeHospital = buildReroutedHospitalObject(found, originState);
       currentWaypointIndex = 0;
       activeRouteGeometry = [];
+      activeRouteStreetSegments = [];
       routeDistanceTraveledMeters = 0;
 
       document.getElementById('destinationSearchInput').value = activeHospital.name;
@@ -2040,7 +2172,6 @@
     }
 
     function requestNewRoute() {
-      // Restart route cleanly from the hardcoded initial start coordinate
       const preset = HOSPITALS_DB.find(h => h.id === activeHospital.id);
       if (preset) {
         activeHospital = JSON.parse(JSON.stringify(preset));
@@ -2054,6 +2185,7 @@
 
       currentWaypointIndex = 0;
       activeRouteGeometry = [];
+      activeRouteStreetSegments = [];
       routeDistanceTraveledMeters = 0;
       smoothedCameraCenter = [INITIAL_START_COORD[1], INITIAL_START_COORD[0]];
 
@@ -2067,6 +2199,9 @@
     // =========================================================================
     // MAPLIBRE / MAPBOX GL JS, LIVE TRAFFIC & DIRECTIONS ROUTING
     // =========================================================================
+    let lastTraveledRouteUpdateMs = 0;
+    let lastTraveledRouteUpdateMeters = -1;
+
     function initMapboxMap() {
       const container = document.getElementById('mapboxContainer');
       const mapLib = window.mapboxgl || window.maplibregl;
@@ -2085,13 +2220,69 @@
           style: isDarkMapTheme ? window.APP_CONFIG.MAPBOX_STYLE_URL : window.APP_CONFIG.MAPBOX_3D_STYLE_URL,
           center: [77.6780, 12.9580],
           zoom: 18.2,
-          pitch: 48,
+          pitch: 30,
           bearing: -15,
           antialias: true,
           trackResize: true
         });
 
-        mapboxMap.on('style.load', ensureMapboxTrafficLayer);
+        mapboxMap.on('style.load', function () {
+          ensureMapboxTrafficLayer();
+          ensureThreeVehicleLayerOnMap();
+          syncAmbulanceMarkerVisualState(true);
+        });
+
+        mapboxMap.on('zoom', function () {
+          syncAmbulanceMarkerVisualState(false);
+        });
+
+        let mapUserGestureActive = false;
+        let mapZoomGestureActive = false;
+        let lastMapZoomGestureAt = 0;
+        let freeLookDisableTimer = null;
+
+        mapboxMap.on('movestart', function (e) {
+          mapUserGestureActive = Boolean(e && e.originalEvent);
+        });
+        mapboxMap.on('moveend', function () {
+          mapUserGestureActive = false;
+        });
+        mapboxMap.on('zoomstart', function (e) {
+          if (e && e.originalEvent) {
+            mapZoomGestureActive = true;
+            lastMapZoomGestureAt = performance.now();
+          }
+        });
+        mapboxMap.on('zoomend', function () {
+          mapZoomGestureActive = false;
+        });
+
+        const markFreeLookGesture = function (e) {
+          if (!e || !e.originalEvent) return;
+          if (!is3DViewActive || !isCameraFollowingAmbulance) return;
+
+          if (freeLookDisableTimer) clearTimeout(freeLookDisableTimer);
+          freeLookDisableTimer = setTimeout(function () {
+            freeLookDisableTimer = null;
+            if (mapZoomGestureActive) return;
+            if (performance.now() - lastMapZoomGestureAt < 150) return;
+            if (is3DViewActive && isCameraFollowingAmbulance) {
+              setCameraFollowing(false);
+            }
+          }, 30);
+        };
+        mapboxMap.on('dragstart', markFreeLookGesture);
+        mapboxMap.on('rotatestart', markFreeLookGesture);
+        mapboxMap.on('pitchstart', markFreeLookGesture);
+
+        const handleMapAxisChange = function (e) {
+          if (is3DViewActive || isTransitioning3DView) return;
+          if (!(mapUserGestureActive || (e && e.originalEvent))) return;
+          if (!activeRouteGeometry || activeRouteGeometry.length < 2) return;
+          enable3DView(false, false);
+        };
+        mapboxMap.on('rotate', handleMapAxisChange);
+        mapboxMap.on('pitch', handleMapAxisChange);
 
         mapboxMap.on('error', function (e) {
           if (!fallbackApplied && e && e.error && String(e.error.message || '').toLowerCase().includes('style')) {
@@ -2133,75 +2324,153 @@
       }
     }
 
-    function setCameraFollowLock(locked) {
-      const btn = document.getElementById('btnCameraLockToggle');
+    function getLiveAmbulancePose() {
+      if (activeRouteGeometry && activeRouteGeometry.length >= 2) {
+        return getPointAtRouteDistance(routeDistanceTraveledMeters);
+      }
+      return { lngLat: threeVehicleState.lngLat.slice(), bearing: currentAmbulanceHeading };
+    }
 
-      if (btn) {
-        if (locked) {
-          btn.className = 'liquid-pill-active px-3 h-8 rounded-xl text-white flex items-center justify-center shrink-0 text-[11px] font-mono font-bold';
-          btn.textContent = '3D';
-        } else {
-          btn.className = 'liquid-pill px-3 h-8 rounded-xl text-zinc-100 hover:text-white flex items-center justify-center shrink-0 text-[11px] font-mono font-bold';
-          btn.textContent = '2D';
-        }
+    const THREE_D_PITCH_DEG = 30;
+
+    function updateCameraControlButtons() {
+      const toggleBtn = document.getElementById('btnCameraLockToggle');
+      if (toggleBtn) {
+        toggleBtn.className = is3DViewActive
+          ? 'liquid-pill-active px-3 h-8 rounded-xl text-white flex items-center justify-center shrink-0 text-[11px] font-mono font-bold'
+          : 'liquid-pill px-3 h-8 rounded-xl text-zinc-100 hover:text-white flex items-center justify-center shrink-0 text-[11px] font-mono font-bold';
+        toggleBtn.textContent = '3D';
+        toggleBtn.setAttribute('aria-pressed', is3DViewActive ? 'true' : 'false');
       }
 
+      const recenterBtn = document.getElementById('btnCameraRecenter');
+      if (recenterBtn) {
+        const following = is3DViewActive && isCameraFollowingAmbulance;
+        recenterBtn.className = following
+          ? 'liquid-pill-active w-8 h-8 rounded-xl text-white flex items-center justify-center shrink-0'
+          : 'liquid-pill w-8 h-8 rounded-xl text-zinc-200 hover:text-white flex items-center justify-center shrink-0';
+        recenterBtn.title = following
+          ? 'Stop following the ambulance (free-look)'
+          : (is3DViewActive
+            ? 'Show full route overview'
+            : 'Center camera behind ambulance and follow');
+        recenterBtn.setAttribute('aria-pressed', following ? 'true' : 'false');
+      }
+    }
+
+    function setCameraFollowing(following) {
+      isCameraFollowingAmbulance = Boolean(following) && is3DViewActive;
+      updateCameraControlButtons();
+    }
+
+    function tiltCameraTo(pitchDeg, durationMs) {
+      if (!mapboxMap) return;
+      isTransitioning3DView = true;
+      mapboxMap.easeTo({ pitch: pitchDeg, duration: durationMs });
+      setTimeout(() => {
+        isTransitioning3DView = false;
+      }, durationMs + 20);
+    }
+
+    function enable3DView(recenter = false, animate = true) {
       if (!mapboxMap) {
-        isCameraLockedToAmbulance = locked;
+        is3DViewActive = true;
+        isCameraFollowingAmbulance = Boolean(recenter);
+        updateCameraControlButtons();
         syncAmbulanceMarkerVisualState(true);
         return;
       }
 
-      if (locked) {
-        // Step 1: Zoom into the ambulance while still in 2D
-        isTransitioning3DView = true;
-        const initialPose = (activeRouteGeometry && activeRouteGeometry.length >= 2)
-          ? getPointAtRouteDistance(routeDistanceTraveledMeters)
-          : { lngLat: threeVehicleState.lngLat, bearing: currentAmbulanceHeading };
-
-        if (initialPose) {
-          mapboxMap.easeTo({
-            center: initialPose.lngLat,
-            zoom: 18.2,
-            duration: 380
-          });
-        }
-
-        // Step 2: Swap 2D clipart to 3D model, then angle camera (~48 deg) behind ambulance's back
-        setTimeout(() => {
-          isCameraLockedToAmbulance = true;
-          syncAmbulanceMarkerVisualState(true);
-
-          const livePose = (activeRouteGeometry && activeRouteGeometry.length >= 2)
-            ? getPointAtRouteDistance(routeDistanceTraveledMeters)
-            : { lngLat: threeVehicleState.lngLat, bearing: currentAmbulanceHeading };
-
-          if (livePose) {
-            smoothedCameraCenter = livePose.lngLat.slice();
-            smoothedCameraBearing = livePose.bearing;
-            mapboxMap.easeTo({
-              center: livePose.lngLat,
-              bearing: livePose.bearing,
-              pitch: 48,
-              zoom: 18.4,
-              duration: 420
-            });
-          }
-          setTimeout(() => {
-            isTransitioning3DView = false;
-          }, 430);
-        }, 390);
-      } else {
-        // Switch back to 2D clipart marker and zoom out to full route overview
-        isTransitioning3DView = false;
-        isCameraLockedToAmbulance = false;
-        syncAmbulanceMarkerVisualState(true);
-        fitFullRoute2DOverview(650);
+      if (is3DViewActive) {
+        if (recenter) recenterCameraBehindAmbulance();
+        else updateCameraControlButtons();
+        return;
       }
+
+      is3DViewActive = true;
+      isCameraFollowingAmbulance = false;
+      updateCameraControlButtons();
+      syncAmbulanceMarkerVisualState(true);
+
+      if (animate) tiltCameraTo(THREE_D_PITCH_DEG, 450);
+
+      if (recenter) recenterCameraBehindAmbulance();
+    }
+
+    function disable3DView() {
+      is3DViewActive = false;
+      isCameraFollowingAmbulance = false;
+      updateCameraControlButtons();
+      syncAmbulanceMarkerVisualState(true);
+      tiltCameraTo(0, 450);
+    }
+
+    function enter2DOverview() {
+      is3DViewActive = false;
+      isCameraFollowingAmbulance = false;
+      updateCameraControlButtons();
+      syncAmbulanceMarkerVisualState(true);
+
+      if (!mapboxMap) return;
+      isTransitioning3DView = true;
+      fitFullRoute2DOverview(650);
+      setTimeout(() => {
+        isTransitioning3DView = false;
+      }, 670);
+    }
+
+    function recenterCameraBehindAmbulance() {
+      if (!is3DViewActive) {
+        is3DViewActive = true;
+        syncAmbulanceMarkerVisualState(true);
+      }
+
+      isCameraFollowingAmbulance = true;
+      updateCameraControlButtons();
+
+      const pose = getLiveAmbulancePose();
+      if (!mapboxMap || !pose) return;
+
+      smoothedCameraCenter = pose.lngLat.slice();
+      smoothedCameraBearing = pose.bearing;
+      isTransitioning3DView = true;
+      mapboxMap.easeTo({
+        center: pose.lngLat,
+        bearing: pose.bearing,
+        pitch: THREE_D_PITCH_DEG,
+        zoom: Math.max(mapboxMap.getZoom(), 18.2),
+        duration: 450
+      });
+      setTimeout(() => {
+        isTransitioning3DView = false;
+      }, 470);
+    }
+
+    function toggleCameraRecenter() {
+      if (is3DViewActive && isCameraFollowingAmbulance) {
+        setCameraFollowing(false);
+        return;
+      }
+      if (is3DViewActive) {
+        enter2DOverview();
+        return;
+      }
+      recenterCameraBehindAmbulance();
     }
 
     function toggleCameraFollowLock() {
-      setCameraFollowLock(!isCameraLockedToAmbulance);
+      if (is3DViewActive) disable3DView();
+      else recenterCameraBehindAmbulance();
+    }
+
+    function setCameraFollowLock(locked) {
+      if (locked) recenterCameraBehindAmbulance();
+      else disable3DView();
+    }
+
+    function toggle3DView() {
+      if (is3DViewActive) disable3DView();
+      else enable3DView(false, true);
     }
 
     function ensureMapboxTrafficLayer() {
@@ -2270,6 +2539,47 @@
       }
     }
 
+    function buildTraveledRouteGeoJSON() {
+      const empty = {
+        type: 'Feature',
+        properties: {},
+        geometry: { type: 'LineString', coordinates: [] }
+      };
+      if (!activeRouteGeometry || activeRouteGeometry.length < 2 || activeRouteTotalMeters <= 0) {
+        return empty;
+      }
+
+      const dist = Math.max(0, Math.min(routeDistanceTraveledMeters, activeRouteTotalMeters));
+      if (dist < 0.25) return empty;
+
+      const pose = getPointAtRouteDistance(dist);
+      if (!pose) return empty;
+
+      const coordinates = activeRouteGeometry.slice(0, pose.segIdx + 1);
+      coordinates.push(pose.lngLat.slice());
+      if (coordinates.length < 2) return empty;
+
+      return {
+        type: 'Feature',
+        properties: {},
+        geometry: { type: 'LineString', coordinates }
+      };
+    }
+
+    function updateTraveledRouteLine(force = false) {
+      if (!mapboxMap || !mapboxMap.getSource) return;
+      const source = mapboxMap.getSource('ambulance-route-traveled');
+      if (!source) return;
+
+      const now = performance.now();
+      const movedMeters = Math.abs(routeDistanceTraveledMeters - lastTraveledRouteUpdateMeters);
+      if (!force && now - lastTraveledRouteUpdateMs < 100 && movedMeters < 4) return;
+
+      lastTraveledRouteUpdateMs = now;
+      lastTraveledRouteUpdateMeters = routeDistanceTraveledMeters;
+      source.setData(buildTraveledRouteGeoJSON());
+    }
+
     async function drawActiveRouteOnMapbox(preserveProgress = false) {
       if (!mapboxMap) return;
 
@@ -2287,6 +2597,7 @@
       updateAmbulanceAndHospitalMarkers(startLngLat, endLngLat);
 
       let routeCoords = [];
+      let routeSteps = null;
       if (preserveProgress && activeRouteGeometry && activeRouteGeometry.length >= 2) {
         routeCoords = activeRouteGeometry.slice();
       } else {
@@ -2296,18 +2607,17 @@
         if (currentWaypointIndex < waypoints.length - 1) {
           let fetchedRoadRoute = false;
           try {
-            const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${startLngLat[0]},${startLngLat[1]};${endLngLat[0]},${endLngLat[1]}?overview=full&geometries=geojson`;
+            const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${startLngLat[0]},${startLngLat[1]};${endLngLat[0]},${endLngLat[1]}?overview=full&geometries=geojson&steps=true`;
             const osrmRes = await fetch(osrmUrl);
             if (osrmRes.ok) {
               const osrmData = await osrmRes.json();
               if (osrmData.routes && osrmData.routes.length > 0 && osrmData.routes[0].geometry && osrmData.routes[0].geometry.coordinates.length >= 2) {
                 routeCoords = osrmData.routes[0].geometry.coordinates;
+                routeSteps = (osrmData.routes[0].legs && osrmData.routes[0].legs[0] && osrmData.routes[0].legs[0].steps) || null;
                 fetchedRoadRoute = true;
               }
             }
-          } catch (err) {
-            // Proceed to Mapbox Directions fallback
-          }
+          } catch (err) {}
 
           if (!fetchedRoadRoute) {
             try {
@@ -2318,11 +2628,10 @@
                 const data = await response.json();
                 if (data.routes && data.routes.length > 0) {
                   routeCoords = data.routes[0].geometry.coordinates;
+                  routeSteps = (data.routes[0].legs && data.routes[0].legs[0] && data.routes[0].legs[0].steps) || null;
                 }
               }
-            } catch (err) {
-              // Fallback to local waypoint coordinates
-            }
+            } catch (err) {}
           }
         }
       }
@@ -2339,8 +2648,12 @@
       if (routeCoords.length >= 2) {
         if (!preserveProgress || activeRouteTotalMeters <= 0) {
           setActiveRouteGeometry(routeCoords);
+          activeRouteStreetSegments = buildRouteStreetSegments(routeSteps, waypoints);
           broadcastObuTelemetryPacket(true);
+        } else if (activeRouteStreetSegments.length === 0) {
+          activeRouteStreetSegments = buildRouteStreetSegments(null, waypoints);
         }
+        updateCurrentStreetForProgress();
       }
 
       try {
@@ -2375,30 +2688,70 @@
               'line-opacity': 1
             }
           });
+
+          mapboxMap.addSource('ambulance-route-traveled', {
+            type: 'geojson',
+            data: {
+              type: 'Feature',
+              properties: {},
+              geometry: { type: 'LineString', coordinates: [] }
+            }
+          });
+
+          mapboxMap.addLayer({
+            id: 'ambulance-route-traveled-casing',
+            type: 'line',
+            source: 'ambulance-route-traveled',
+            layout: { 'line-join': 'round', 'line-cap': 'round' },
+            paint: {
+              'line-color': '#3f3f46',
+              'line-width': 9,
+              'line-opacity': 0.9
+            }
+          });
+
+          mapboxMap.addLayer({
+            id: 'ambulance-route-traveled-line',
+            type: 'line',
+            source: 'ambulance-route-traveled',
+            layout: { 'line-join': 'round', 'line-cap': 'round' },
+            paint: {
+              'line-color': '#9ca3af',
+              'line-width': 5,
+              'line-opacity': 1
+            }
+          });
         }
       } catch (e) {}
+
+      raiseThreeVehicleLayer();
+      updateTraveledRouteLine(true);
 
       ensureThreeVehicleLayerOnMap();
       syncAmbulanceMarkerVisualState(true);
 
       if (routeCoords.length >= 2) {
-        if (isCameraLockedToAmbulance) {
+        if (is3DViewActive) {
           const currentPose = getPointAtRouteDistance(preserveProgress ? routeDistanceTraveledMeters : 0);
           if (currentPose) {
             currentAmbulanceHeading = currentPose.bearing;
-            smoothedCameraBearing = currentPose.bearing;
-            smoothedCameraCenter = currentPose.lngLat.slice();
+            threeVehicleState.lngLat = currentPose.lngLat.slice();
+            threeVehicleState.bearingDeg = currentPose.bearing;
             if (ambulanceMarker) {
               ambulanceMarker.setLngLat(currentPose.lngLat);
               ambulanceMarker.setRotation(currentPose.bearing);
             }
-            mapboxMap.easeTo({
-              center: currentPose.lngLat,
-              bearing: currentPose.bearing,
-              pitch: 48,
-              zoom: Math.max(mapboxMap.getZoom(), 18.2),
-              duration: preserveProgress ? 250 : 650
-            });
+            if (isCameraFollowingAmbulance) {
+              smoothedCameraBearing = currentPose.bearing;
+              smoothedCameraCenter = currentPose.lngLat.slice();
+              mapboxMap.easeTo({
+                center: currentPose.lngLat,
+                bearing: currentPose.bearing,
+                pitch: THREE_D_PITCH_DEG,
+                zoom: Math.max(mapboxMap.getZoom(), 18.2),
+                duration: preserveProgress ? 250 : 650
+              });
+            }
           }
         } else {
           fitFullRoute2DOverview(650);
@@ -2436,16 +2789,130 @@
       }
       activeRouteTotalMeters = total;
       routeDistanceTraveledMeters = 0;
+      routeTravelElapsedSec = 0;
+      activeRouteStreetSegments = [];
+    }
+
+    function buildRouteStreetSegments(steps, waypoints) {
+      const cleanName = (raw) => String(raw || '').replace(/\s+/g, ' ').trim();
+
+      if (Array.isArray(steps) && steps.length && activeRouteTotalMeters > 0) {
+        const validSteps = steps.filter(step => step && Number.isFinite(step.distance) && step.distance > 0);
+        const total = validSteps.reduce((sum, step) => sum + step.distance, 0);
+
+        if (total > 0) {
+          const segments = [];
+          let travelled = 0;
+
+          for (let i = 0; i < validSteps.length; i++) {
+            const step = validSteps[i];
+            const name = cleanName(step.name || step.ref);
+            const startRatio = travelled / total;
+            travelled += step.distance;
+            const endRatio = Math.min(1, travelled / total);
+
+            if (!name) continue;
+
+            const previous = segments[segments.length - 1];
+            if (previous && previous.street === name) {
+              previous.endRatio = endRatio;
+            } else {
+              segments.push({ startRatio, endRatio, street: name });
+            }
+          }
+
+          if (segments.length > 0) {
+            segments[0].startRatio = 0;
+            return segments;
+          }
+        }
+      }
+
+      if (!Array.isArray(waypoints) || waypoints.length === 0 || activeRouteTotalMeters <= 0) return [];
+
+      const nextByDistance = waypoints
+        .map(wp => ({
+          street: cleanName(wp.street),
+          dist: nearestRouteDistanceForLngLat([wp.coord[1], wp.coord[0]])
+        }))
+        .filter(item => item.street)
+        .sort((a, b) => a.dist - b.dist);
+
+      if (nextByDistance.length === 0) return [];
+
+      for (let i = 1; i < nextByDistance.length; i++) {
+        if (nextByDistance[i].dist < nextByDistance[i - 1].dist) {
+          nextByDistance[i].dist = nextByDistance[i - 1].dist;
+        }
+      }
+
+      const segments = [];
+      for (let i = 0; i < nextByDistance.length; i++) {
+        const startRatio = i === 0 ? 0 : Math.min(1, nextByDistance[i].dist / activeRouteTotalMeters);
+        const endRatio = i + 1 < nextByDistance.length
+          ? Math.max(startRatio, Math.min(1, nextByDistance[i + 1].dist / activeRouteTotalMeters))
+          : 1;
+        segments.push({ startRatio, endRatio, street: nextByDistance[i].street });
+      }
+
+      return segments;
+    }
+
+    function nearestRouteDistanceForLngLat(lngLat) {
+      if (!activeRouteGeometry || activeRouteGeometry.length < 2) return 0;
+
+      let bestIndex = 0;
+      let bestDelta = Infinity;
+      for (let i = 0; i < activeRouteGeometry.length; i++) {
+        const coord = activeRouteGeometry[i];
+        const dLng = coord[0] - lngLat[0];
+        const dLat = coord[1] - lngLat[1];
+        const delta = dLng * dLng + dLat * dLat;
+        if (delta < bestDelta) {
+          bestDelta = delta;
+          bestIndex = i;
+        }
+      }
+      return activeRouteCumulativeMeters[bestIndex] || 0;
+    }
+
+    function getRouteStreetAtDistance(distMeters) {
+      if (!activeRouteStreetSegments || activeRouteStreetSegments.length === 0) return '';
+      if (activeRouteTotalMeters <= 0) return activeRouteStreetSegments[0].street || '';
+
+      const progress = Math.max(0, Math.min(1, distMeters / activeRouteTotalMeters));
+      let street = activeRouteStreetSegments[0].street || '';
+
+      for (let i = 0; i < activeRouteStreetSegments.length; i++) {
+        const segment = activeRouteStreetSegments[i];
+        if (segment.startRatio > progress) break;
+        if (segment.street) street = segment.street;
+      }
+
+      return street;
+    }
+
+    function getShortStreetName(street) {
+      const clean = String(street || '').replace(/\s+/g, ' ').trim();
+      if (!clean) return '';
+      return clean.split(',')[0].trim();
     }
 
     function getPointAtRouteDistance(distMeters) {
       if (!activeRouteGeometry || activeRouteGeometry.length < 2) return null;
       const clamped = Math.max(0, Math.min(distMeters, activeRouteTotalMeters));
 
-      let segIdx = 0;
-      while (segIdx < activeRouteCumulativeMeters.length - 2 && activeRouteCumulativeMeters[segIdx + 1] < clamped) {
-        segIdx++;
+      let lo = 0;
+      let hi = activeRouteCumulativeMeters.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (activeRouteCumulativeMeters[mid] <= clamped) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
       }
+      const segIdx = Math.max(0, Math.min(lo - 1, activeRouteCumulativeMeters.length - 2));
 
       const segStartDist = activeRouteCumulativeMeters[segIdx];
       const segEndDist = activeRouteCumulativeMeters[segIdx + 1];
@@ -2470,7 +2937,17 @@
       return Math.abs(((degB - degA + 540) % 360) - 180);
     }
 
-    // Dynamic Turn-Based Speed (30–60 km/h): slows on turns, accelerates on straights
+    const navigationDomCache = {
+      speed: document.getElementById('liveSpeedReadout'),
+      islandHeader: document.getElementById('dynamicIslandHeader'),
+      islandTelemetry: document.getElementById('islandTelemetryView'),
+      islandManeuver: document.getElementById('islandManeuverView'),
+      turnDistance: document.getElementById('tbtDistance'),
+      turnInstruction: document.getElementById('tbtInstruction'),
+      turnIcon: document.getElementById('tbtTurnIcon'),
+      lastSpeedKmh: null
+    };
+
     function computeTurnAdaptiveSpeedKmh(distMeters, dtSec) {
       if (isAmbulanceStuck) {
         currentDynamicSpeedKmh = 0;
@@ -2496,7 +2973,6 @@
         maxTurnAngle = Math.max(maxTurnAngle, getAngularDeltaDeg(nearPose.bearing, farPose.bearing));
       }
 
-      // Map turn severity (0° straight -> 60 km/h, >= 45° sharp turn -> 30 km/h)
       const turnRatio = Math.min(1, maxTurnAngle / 45);
       const subtleRoadWave = Math.sin(distMeters * 0.025) * 1.5;
       const targetSpeed = Math.max(30, Math.min(60, 60 - turnRatio * 30 + subtleRoadWave));
@@ -2505,18 +2981,19 @@
       currentDynamicSpeedKmh += (targetSpeed - currentDynamicSpeedKmh) * accelAlpha;
       currentDynamicSpeedKmh = Math.max(30, Math.min(60, currentDynamicSpeedKmh));
 
-      const speedEl = document.getElementById('liveSpeedReadout');
-      if (speedEl) {
-        speedEl.innerHTML = `${Math.round(currentDynamicSpeedKmh)} <span class="text-[11px] font-normal text-sky-300">km/h</span>`;
+      const roundedSpeed = Math.round(currentDynamicSpeedKmh);
+      const speedEl = navigationDomCache.speed;
+      if (speedEl && roundedSpeed !== navigationDomCache.lastSpeedKmh) {
+        navigationDomCache.lastSpeedKmh = roundedSpeed;
+        speedEl.innerHTML = `${roundedSpeed} <span class="text-[11px] font-normal text-sky-300">km/h</span>`;
       }
       return currentDynamicSpeedKmh;
     }
 
-    // Detect Next Significant Turn Ahead & Manage Dynamic Island Crossfade (< 200m)
     function updateDynamicIslandManeuverState(distMeters) {
-      const headerEl = document.getElementById('dynamicIslandHeader');
-      const telemView = document.getElementById('islandTelemetryView');
-      const manView = document.getElementById('islandManeuverView');
+      const headerEl = navigationDomCache.islandHeader;
+      const telemView = navigationDomCache.islandTelemetry;
+      const manView = navigationDomCache.islandManeuver;
       if (!headerEl || !telemView || !manView) return;
 
       if (!activeRouteGeometry || activeRouteGeometry.length < 3 || activeRouteTotalMeters <= 30) {
@@ -2534,7 +3011,6 @@
       let upcomingTurnAngle = 0;
       let prevBearing = basePose.bearing;
 
-      // Scan ahead up to 240m along route vertices for a significant heading change (>= 24 deg)
       for (let i = basePose.segIdx + 1; i < activeRouteGeometry.length - 1; i++) {
         const vertDist = activeRouteCumulativeMeters[i] - distMeters;
         if (vertDist < 0) continue;
@@ -2550,11 +3026,10 @@
         prevBearing = nextBearing;
       }
 
-      // Trigger Dynamic Island maneuver mode when within 50m of an upcoming turn
       if (upcomingTurnDist !== null && upcomingTurnDist <= 50) {
-        const distEl = document.getElementById('tbtDistance');
-        const instrEl = document.getElementById('tbtInstruction');
-        const iconEl = document.getElementById('tbtTurnIcon');
+        const distEl = navigationDomCache.turnDistance;
+        const instrEl = navigationDomCache.turnInstruction;
+        const iconEl = navigationDomCache.turnIcon;
 
         const isLeft = upcomingTurnAngle < 0;
         const turnDirText = Math.abs(upcomingTurnAngle) > 105
@@ -2563,7 +3038,13 @@
         const turnIconClass = isLeft ? 'fa-arrow-turn-up -scale-x-100' : 'fa-arrow-turn-up';
 
         if (distEl) distEl.textContent = `${upcomingTurnDist} m`;
-        if (instrEl) instrEl.textContent = `${turnDirText} toward ${activeHospital.name}`;
+        if (instrEl) {
+          const turnAtMeters = Math.min(activeRouteTotalMeters, distMeters + upcomingTurnDist);
+          const nextRoad = getShortStreetName(getRouteStreetAtDistance(turnAtMeters + 20));
+          instrEl.textContent = nextRoad
+            ? `${turnDirText} toward ${nextRoad}`
+            : turnDirText;
+        }
         if (iconEl) iconEl.className = `fa-solid ${turnIconClass} text-base`;
 
         setDynamicIslandMode(true);
@@ -2576,9 +3057,9 @@
       if (isManeuverIslandShown === showManeuver) return;
       isManeuverIslandShown = showManeuver;
 
-      const headerEl = document.getElementById('dynamicIslandHeader');
-      const telemView = document.getElementById('islandTelemetryView');
-      const manView = document.getElementById('islandManeuverView');
+      const headerEl = navigationDomCache.islandHeader;
+      const telemView = navigationDomCache.islandTelemetry;
+      const manView = navigationDomCache.islandManeuver;
       if (!headerEl || !telemView || !manView) return;
 
       if (showManeuver) {
@@ -2594,6 +3075,37 @@
         telemView.classList.remove('island-view-hidden');
         telemView.classList.add('island-view-visible');
       }
+    }
+
+    const AMBULANCE_3D_FADE_START_ZOOM = 15.0;
+    const AMBULANCE_3D_FADE_END_ZOOM = 16.5;
+
+    function computeAmbulance3DFade(zoom) {
+      if (!is3DViewActive) return 0;
+      const span = AMBULANCE_3D_FADE_END_ZOOM - AMBULANCE_3D_FADE_START_ZOOM;
+      return Math.max(0, Math.min(1, (zoom - AMBULANCE_3D_FADE_START_ZOOM) / span));
+    }
+
+    function applyAmbulanceMarkerOpacity(fade) {
+      if (!ambulanceMarker) return;
+      const el = ambulanceMarker.getElement();
+      if (!el) return;
+
+      const opacity = is3DViewActive ? 1 - fade : 1;
+      const rounded = Math.round(opacity * 100) / 100;
+      const value = String(rounded);
+      const hidden = rounded <= 0.01;
+
+      if (el.dataset.renderedOpacity !== value) {
+        el.dataset.renderedOpacity = value;
+        el.style.opacity = value;
+        el.style.pointerEvents = hidden ? 'none' : 'auto';
+      }
+
+      const displayValue = hidden ? 'none' : '';
+      if (el.style.display !== displayValue) el.style.display = displayValue;
+      const visibilityValue = hidden ? 'hidden' : 'visible';
+      if (el.style.visibility !== visibilityValue) el.style.visibility = visibilityValue;
     }
 
     function buildAmbulance2DMarkup() {
@@ -2686,12 +3198,33 @@
       return group;
     }
 
+    function raiseThreeVehicleLayer() {
+      if (!mapboxMap || typeof mapboxMap.getLayer !== 'function') return;
+      try {
+        if (mapboxMap.getLayer('threejs-3d-vehicle-layer')) {
+          mapboxMap.moveLayer('threejs-3d-vehicle-layer');
+        }
+      } catch (e) {}
+    }
+
     function ensureThreeVehicleLayerOnMap() {
       if (!mapboxMap || typeof THREE === 'undefined') return;
+
+      let existingLayer = null;
       try {
-        if (mapboxMap.getLayer('threejs-3d-vehicle-layer')) return;
+        existingLayer = mapboxMap.getLayer('threejs-3d-vehicle-layer');
       } catch (e) {
         return;
+      }
+
+      if (existingLayer && threeVehicleState.ambulanceGroup) {
+        raiseThreeVehicleLayer();
+        syncAmbulanceMarkerVisualState(false);
+        return;
+      }
+
+      if (existingLayer && !threeVehicleState.ambulanceGroup) {
+        try { mapboxMap.removeLayer('threejs-3d-vehicle-layer'); } catch (e) {}
       }
 
       threeVehicleLayer = {
@@ -2711,11 +3244,17 @@
 
           this.rootGroup = new THREE.Group();
           const ambMesh = buildThreeAmbulanceGroup();
-          ambMesh.visible = isCameraLockedToAmbulance;
+          ambMesh.visible = is3DViewActive;
 
           threeVehicleState.ambulanceGroup = ambMesh;
           this.rootGroup.add(ambMesh);
           this.scene.add(this.rootGroup);
+
+          this.vehicleMaterials = [];
+          ambMesh.traverse((obj) => {
+            if (obj.material) this.vehicleMaterials.push(obj.material);
+          });
+          this.appliedFade = -1;
 
           this.renderer = new THREE.WebGLRenderer({
             canvas: map.getCanvas(),
@@ -2723,19 +3262,45 @@
             antialias: true
           });
           this.renderer.autoClear = false;
+
+          this.cameraProjection = new THREE.Matrix4();
+          this.layerTransform = new THREE.Matrix4();
+          this.layerScale = new THREE.Vector3();
+          this.layerRotation = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+        },
+        onRemove: function () {
+          if (this.renderer) {
+            try { this.renderer.dispose(); } catch (e) {}
+            this.renderer = null;
+          }
         },
         render: function (gl, matrix) {
           if (!this.renderer || !this.scene || !this.camera || !this.rootGroup) return;
 
-          // Only render 3D ambulance in Camlock mode; in 2D Overview mode use 2D clipart marker
-          if (threeVehicleState.ambulanceGroup) {
-            threeVehicleState.ambulanceGroup.visible = isCameraLockedToAmbulance;
+          const zoom = mapboxMap ? mapboxMap.getZoom() : 16.2;
+          const fade = computeAmbulance3DFade(zoom);
+
+          applyAmbulanceMarkerOpacity(fade);
+          if (this.appliedFade !== fade && this.vehicleMaterials) {
+            this.appliedFade = fade;
+            const transparent = fade < 0.999;
+            for (let i = 0; i < this.vehicleMaterials.length; i++) {
+              const material = this.vehicleMaterials[i];
+              material.opacity = fade;
+              if (material.transparent !== transparent) {
+                material.transparent = transparent;
+                material.needsUpdate = true;
+              }
+            }
           }
-          if (!isCameraLockedToAmbulance) return;
+
+          if (threeVehicleState.ambulanceGroup) {
+            threeVehicleState.ambulanceGroup.visible = is3DViewActive && fade > 0.01;
+          }
+          if (!is3DViewActive || fade <= 0.01) return;
 
           const lngLat = threeVehicleState.lngLat || [77.7011, 12.9562];
           const merc = mapboxgl.MercatorCoordinate.fromLngLat(lngLat, 0);
-          const zoom = mapboxMap ? mapboxMap.getZoom() : 16.2;
           const zoomBoost = zoom < 15.5 ? Math.pow(2, 15.5 - zoom) * 0.45 : 1.0;
           const baseScale = merc.meterInMercatorCoordinateUnits() * 2.5 * Math.max(1.0, Math.min(zoomBoost, 6.0));
 
@@ -2757,11 +3322,11 @@
             }
           }
 
-          const m = new THREE.Matrix4().fromArray(matrix);
-          const l = new THREE.Matrix4()
+          const m = this.cameraProjection.fromArray(matrix);
+          const l = this.layerTransform
             .makeTranslation(merc.x, merc.y, merc.z)
-            .scale(new THREE.Vector3(baseScale, -baseScale, baseScale))
-            .multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
+            .scale(this.layerScale.set(baseScale, -baseScale, baseScale))
+            .multiply(this.layerRotation);
 
           this.camera.projectionMatrix = m.multiply(l);
           this.renderer.resetState();
@@ -2774,8 +3339,10 @@
 
       try {
         mapboxMap.addLayer(threeVehicleLayer);
+        raiseThreeVehicleLayer();
         syncAmbulanceMarkerVisualState(true);
       } catch (err) {
+        threeVehicleLayer = null;
         console.warn('Three.js custom layer fallback to 2D marker:', err);
       }
     }
@@ -2785,26 +3352,47 @@
       const el = ambulanceMarker.getElement();
       if (!el) return;
 
-      const hasThreeLayer = Boolean(mapboxMap.getLayer && mapboxMap.getLayer('threejs-3d-vehicle-layer'));
-
-      if (isCameraLockedToAmbulance && hasThreeLayer) {
-        // 3D Camlock mode: show 3D model, hide 2D clipart marker
-        el.style.opacity = '0';
-        el.style.pointerEvents = 'none';
-      } else {
-        // 2D Route Overview mode (or fallback): show 2D clipart marker, hide 3D model
-        el.style.opacity = '1';
-        el.style.pointerEvents = 'auto';
-        if (forceRefresh || !el.dataset.is2dClipart) {
-          el.innerHTML = buildAmbulance2DMarkup();
-          el.dataset.is2dClipart = '1';
-        }
+      if (forceRefresh || !el.dataset.is2dClipart) {
+        el.innerHTML = buildAmbulance2DMarkup();
+        el.dataset.is2dClipart = '1';
       }
+
+      const zoom = typeof mapboxMap.getZoom === 'function' ? mapboxMap.getZoom() : 18.2;
+      const has3DVehicle = Boolean(threeVehicleState.ambulanceGroup || threeVehicleLayer);
+      const fade = has3DVehicle ? computeAmbulance3DFade(zoom) : 0;
+      applyAmbulanceMarkerOpacity(fade);
 
       if (threeVehicleState.ambulanceGroup) {
-        threeVehicleState.ambulanceGroup.visible = isCameraLockedToAmbulance;
+        threeVehicleState.ambulanceGroup.visible = is3DViewActive && fade > 0.01;
       }
-      mapboxMap.triggerRepaint();
+      if (typeof mapboxMap.triggerRepaint === 'function') mapboxMap.triggerRepaint();
+    }
+
+    const simulationDomCache = {
+      remaining: document.getElementById('tbtRemainingTotal'),
+      eta: document.getElementById('liveEtaReadout'),
+      street: document.getElementById('currentStreetName')
+    };
+
+    const ETA_PRIOR_SPEED_MPS = 50 / 3.6;
+    const ETA_PRIOR_SECONDS = 25;
+
+    function estimateEtaMinutes(remMeters) {
+      const avgSpeedMps = Math.max(
+        1,
+        (routeDistanceTraveledMeters + ETA_PRIOR_SPEED_MPS * ETA_PRIOR_SECONDS) /
+          (routeTravelElapsedSec + ETA_PRIOR_SECONDS)
+      );
+      return Math.ceil((remMeters / avgSpeedMps) / 60);
+    }
+
+    function updateCurrentStreetForProgress() {
+      const streetEl = simulationDomCache.street;
+      if (!streetEl || !activeRouteStreetSegments || activeRouteStreetSegments.length === 0) return;
+      if (activeRouteTotalMeters <= 0) return;
+
+      const street = getRouteStreetAtDistance(routeDistanceTraveledMeters);
+      if (street && streetEl.textContent !== street) streetEl.textContent = street;
     }
 
     function startAmbulanceRealTimeLoop() {
@@ -2822,9 +3410,11 @@
             const speedMetersPerSec = (speedKmh * 1000) / 3600;
             const stepMeters = speedMetersPerSec * dtSec;
             routeDistanceTraveledMeters += stepMeters;
+            routeTravelElapsedSec += dtSec;
 
             if (routeDistanceTraveledMeters >= activeRouteTotalMeters) {
               routeDistanceTraveledMeters = 0;
+              routeTravelElapsedSec = 0;
             }
 
             const pose = getPointAtRouteDistance(routeDistanceTraveledMeters);
@@ -2851,26 +3441,27 @@
               threeVehicleState.bearingDeg = currentAmbulanceHeading;
 
               ambulanceMarker.setLngLat(pose.lngLat);
-              ambulanceMarker.setRotation(isCameraLockedToAmbulance ? currentAmbulanceHeading : 0);
+              ambulanceMarker.setRotation(is3DViewActive ? currentAmbulanceHeading : 0);
 
-              if (isCameraLockedToAmbulance && !isTransitioning3DView) {
-                // Keep 3D chase camera locked behind ambulance's back
-                mapboxMap.setCenter(smoothedCameraCenter);
-                mapboxMap.setBearing(smoothedCameraBearing);
+              if (is3DViewActive && isCameraFollowingAmbulance && !isTransitioning3DView) {
+                mapboxMap.jumpTo({ center: smoothedCameraCenter, bearing: smoothedCameraBearing });
               }
+
+              updateTraveledRouteLine();
 
               const remMeters = Math.max(0, activeRouteTotalMeters - routeDistanceTraveledMeters);
               const remKmStr = remMeters >= 1000
                 ? `${(remMeters / 1000).toFixed(1)} km`
                 : `${Math.round(remMeters)} m`;
-              const remEl = document.getElementById('tbtRemainingTotal');
-              if (remEl) remEl.textContent = remKmStr;
+              const remEl = simulationDomCache.remaining;
+              if (remEl && remEl.textContent !== remKmStr) remEl.textContent = remKmStr;
 
-              const effectiveSpeedMps = Math.max(8.33, speedMetersPerSec);
-              const etaMins = Math.max(1, Math.ceil((remMeters / effectiveSpeedMps) / 60));
-              const etaEl = document.getElementById('liveEtaReadout');
-              if (etaEl) etaEl.textContent = `${etaMins < 10 ? '0' : ''}${etaMins} min`;
+              const etaMins = Math.max(1, estimateEtaMinutes(remMeters));
+              const etaText = `${etaMins < 10 ? '0' : ''}${etaMins} min`;
+              const etaEl = simulationDomCache.eta;
+              if (etaEl && etaEl.textContent !== etaText) etaEl.textContent = etaText;
 
+              updateCurrentStreetForProgress();
               updateDynamicIslandManeuverState(routeDistanceTraveledMeters);
 
               const progressRatio = routeDistanceTraveledMeters / activeRouteTotalMeters;
@@ -2906,12 +3497,12 @@
           pitchAlignment: 'map'
         })
           .setLngLat(ambLngLat)
-          .setRotation(isCameraLockedToAmbulance ? currentAmbulanceHeading : 0)
+          .setRotation(is3DViewActive ? currentAmbulanceHeading : 0)
           .addTo(mapboxMap);
         syncAmbulanceMarkerVisualState(true);
       } else {
         ambulanceMarker.setLngLat(ambLngLat);
-        ambulanceMarker.setRotation(isCameraLockedToAmbulance ? currentAmbulanceHeading : 0);
+        ambulanceMarker.setRotation(is3DViewActive ? currentAmbulanceHeading : 0);
         syncAmbulanceMarkerVisualState(false);
       }
 
@@ -2930,11 +3521,13 @@
       if (waypoints.length === 0) return;
       const wp = waypoints[Math.min(currentWaypointIndex, waypoints.length - 1)];
 
-      const remEl = document.getElementById('tbtRemainingTotal');
-      const streetEl = document.getElementById('currentStreetName');
+      const remEl = simulationDomCache.remaining;
+      const streetEl = simulationDomCache.street;
 
       if (remEl) remEl.textContent = wp.rem;
       if (streetEl) streetEl.textContent = wp.street;
+
+      updateCurrentStreetForProgress();
     }
 
     function advanceSimulationStep() {
@@ -2944,11 +3537,14 @@
       currentWaypointIndex = (currentWaypointIndex + 1) % waypoints.length;
       if (activeRouteTotalMeters > 0 && waypoints.length > 1) {
         routeDistanceTraveledMeters = (currentWaypointIndex / (waypoints.length - 1)) * activeRouteTotalMeters * 0.92;
+        routeTravelElapsedSec = routeDistanceTraveledMeters / ETA_PRIOR_SPEED_MPS;
       }
-      const remainingSteps = waypoints.length - 1 - currentWaypointIndex;
-      const estMins = Math.max(0, Math.round((activeHospital.etaMins * remainingSteps) / Math.max(1, waypoints.length - 1)));
+      const remainingMeters = Math.max(0, activeRouteTotalMeters - routeDistanceTraveledMeters);
+      const estMins = activeRouteTotalMeters > 0
+        ? estimateEtaMinutes(remainingMeters)
+        : Math.max(0, Math.round((activeHospital.etaMins * (waypoints.length - 1 - currentWaypointIndex)) / Math.max(1, waypoints.length - 1)));
 
-      const etaEl = document.getElementById('liveEtaReadout');
+      const etaEl = simulationDomCache.eta;
       if (etaEl) etaEl.textContent = `${estMins < 10 ? '0' : ''}${estMins} min`;
 
       updateTurnByTurnUI();
@@ -2959,7 +3555,7 @@
           threeVehicleState.lngLat = pose.lngLat.slice();
           threeVehicleState.bearingDeg = pose.bearing;
           ambulanceMarker.setLngLat(pose.lngLat);
-          ambulanceMarker.setRotation(isCameraLockedToAmbulance ? pose.bearing : 0);
+          ambulanceMarker.setRotation(is3DViewActive ? pose.bearing : 0);
           syncAmbulanceMarkerVisualState(false);
         }
       }
@@ -2969,11 +3565,18 @@
     // =========================================================================
     // TELEMETRY CLOCK & VITALS UPDATES
     // =========================================================================
+    const liveTelemetryDomCache = {
+      clock: document.getElementById('liveClockReadout'),
+      hr: document.getElementById('vitalHr'),
+      spo2: document.getElementById('vitalSpo2'),
+      bp: document.getElementById('vitalBp')
+    };
+
     function updateClock() {
       const now = new Date();
       const hh = String(now.getHours()).padStart(2, '0');
       const mm = String(now.getMinutes()).padStart(2, '0');
-      const el = document.getElementById('liveClockReadout');
+      const el = liveTelemetryDomCache.clock;
       if (el) el.textContent = `${hh}:${mm}`;
     }
 
@@ -2983,9 +3586,9 @@
       const sys = 138 + Math.floor(Math.random() * 9);
       const dia = 88 + Math.floor(Math.random() * 6);
 
-      const hrEl = document.getElementById('vitalHr');
-      const spo2El = document.getElementById('vitalSpo2');
-      const bpEl = document.getElementById('vitalBp');
+      const hrEl = liveTelemetryDomCache.hr;
+      const spo2El = liveTelemetryDomCache.spo2;
+      const bpEl = liveTelemetryDomCache.bp;
       if (hrEl) hrEl.textContent = hr;
       if (spo2El) spo2El.textContent = `${spo2}%`;
       if (bpEl) bpEl.textContent = `${sys}/${dia}`;
@@ -3053,7 +3656,7 @@
       });
 
       if (syncHardware) {
-        sendToObuHardware(`mode ${newMode.toLowerCase()}`);
+        sendToObuHardware(`lights ${newMode.toLowerCase()}`);
         broadcastObuTelemetryPacket(true);
       }
     }
