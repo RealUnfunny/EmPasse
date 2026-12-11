@@ -15,12 +15,13 @@ namespace obu
         std::string ambId = "KA-01-ALS-01";
         std::string wifiSsid;
         std::string wifiPass;
-        std::string brokerMode = "SERVER";
-        std::string rsuHostUrl;
+        std::string brokerMode = "HOST";
+        std::string rsuHostUrl = "http://192.168.4.1";
 
         std::string patientInfo = "HR 114 | SpO2 94% | Critical";
+        std::string clinicalReqs = "High priority trauma, Oxygen required (High-Flow)";
         std::string location = "HAL Old Airport Rd, Marathahalli";
-        std::string destination = "Manipal Hospital, Old Airport Rd";
+        std::string destination = "Manipal Hospital, Old Airport Road";
         std::string originCoords = "12.9562, 77.7011";
         std::string destCoords = "12.9582, 77.6485";
         std::string scale = "Level 4";
@@ -29,6 +30,7 @@ namespace obu
         std::string sos = "EMERGENCY SOS ACTIVE";
 
         uint8_t severityLevel = 4;
+        uint8_t activePatient = 1;
         uint8_t rfChannel = kRfChannel;
         uint16_t beaconMs = static_cast<uint16_t>(kBeaconIntervalMs);
 

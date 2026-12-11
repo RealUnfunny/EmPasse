@@ -37,7 +37,9 @@ namespace rsu
                 deps.fsm.insidePerimeter,
                 deps.fsm.currentPhase,
                 deps.lastValidNonce,
-                deps.validPacketCount);
+                deps.validPacketCount,
+                false,
+                deps.fsm.stuckAmbulanceEnteredPerimeter);
             deps.server.send(200, "application/json", (n > 0) ? jsonBuf : "{}");
         }
 
@@ -98,6 +100,7 @@ namespace rsu
 
             const String act = srv.hasArg("active") ? srv.arg("active") : "1";
             const String reason = srv.hasArg("reason") ? srv.arg("reason") : "Out-of-coverage gridlock";
+            const bool syncOnly = srv.hasArg("sync_only") && srv.arg("sync_only") == "1";
 
             if (srv.hasArg("amb_id"))
             {
@@ -111,45 +114,58 @@ namespace rsu
             {
                 copyBounded(deps.telemetry.destination, sizeof(deps.telemetry.destination), srv.arg("dest"));
             }
+            if (srv.hasArg("orig"))
+            {
+                copyBounded(deps.telemetry.originCoords, sizeof(deps.telemetry.originCoords), srv.arg("orig"));
+            }
+            if (srv.hasArg("dst"))
+            {
+                copyBounded(deps.telemetry.destCoords, sizeof(deps.telemetry.destCoords), srv.arg("dst"));
+            }
 
-            if (act == "1" || act == "true")
+            if (!syncOnly)
             {
-                copyBounded(deps.telemetry.hostStuckReason, sizeof(deps.telemetry.hostStuckReason), reason);
-                deps.backendSyncAnimUntil = millis() + 4000;
-                deps.fsm.triggerBackendGreen(millis(), true);
-                if (deps.updateLeds)
-                    deps.updateLeds();
-                if (deps.renderOled)
-                    deps.renderOled();
-                if (deps.onStuckAckBeep)
-                    deps.onStuckAckBeep();
-                if (deps.emitTelemetry)
-                    deps.emitTelemetry(true);
-                if (deps.broadcastRelay)
-                    deps.broadcastRelay(2);
-                Serial.println("[SIGNAL-GREEN] Verified override active (HOST_WIFI_STUCK_VERIFY: " + reason + ")");
+                if (act == "1" || act == "true")
+                {
+                    copyBounded(deps.telemetry.hostStuckReason, sizeof(deps.telemetry.hostStuckReason), reason);
+                    deps.backendSyncAnimUntil = millis() + 4000;
+                    deps.fsm.triggerBackendGreen(millis(), true);
+                    if (deps.updateLeds)
+                        deps.updateLeds();
+                    if (deps.renderOled)
+                        deps.renderOled();
+                    if (deps.onStuckAckBeep)
+                        deps.onStuckAckBeep();
+                    if (deps.emitTelemetry)
+                        deps.emitTelemetry(true);
+                    if (deps.broadcastRelay)
+                        deps.broadcastRelay(2);
+                    Serial.println("[SIGNAL-GREEN] Verified override active (HOST_WIFI_STUCK_VERIFY: " + reason + ")");
+                }
+                else
+                {
+                    copyBounded(deps.telemetry.hostStuckReason, sizeof(deps.telemetry.hostStuckReason), "None");
+                    deps.backendSyncAnimUntil = millis() + 2000;
+                    deps.fsm.restoreAuto(millis());
+                    if (deps.updateLeds)
+                        deps.updateLeds();
+                    if (deps.renderOled)
+                        deps.renderOled();
+                    char rsuCopy[24];
+                    char ambCopy[32];
+                    copyBounded(rsuCopy, sizeof(rsuCopy), deps.telemetry.rsuNodeId);
+                    copyBounded(ambCopy, sizeof(ambCopy), deps.telemetry.ambUnitId);
+                    rsu::sanitizeJsonStr(rsuCopy, sizeof(rsuCopy));
+                    rsu::sanitizeJsonStr(ambCopy, sizeof(ambCopy));
+                    Serial.printf("{\"type\":\"STUCK_RESOLVED\",\"rsu_id\":\"%s\",\"ambulance_id\":\"%s\",\"is_stuck\":false,\"phase\":\"NORMAL_RED\"}\n",
+                                  rsuCopy, ambCopy);
+                    if (deps.emitTelemetry)
+                        deps.emitTelemetry(true);
+                    Serial.println(F("[RSU] Restored Autonomous RF & Cyclic Mode"));
+                }
             }
-            else
-            {
-                copyBounded(deps.telemetry.hostStuckReason, sizeof(deps.telemetry.hostStuckReason), "None");
-                deps.backendSyncAnimUntil = millis() + 2000;
-                deps.fsm.restoreAuto(millis());
-                if (deps.updateLeds)
-                    deps.updateLeds();
-                if (deps.renderOled)
-                    deps.renderOled();
-                char rsuCopy[24];
-                char ambCopy[32];
-                copyBounded(rsuCopy, sizeof(rsuCopy), deps.telemetry.rsuNodeId);
-                copyBounded(ambCopy, sizeof(ambCopy), deps.telemetry.ambUnitId);
-                rsu::sanitizeJsonStr(rsuCopy, sizeof(rsuCopy));
-                rsu::sanitizeJsonStr(ambCopy, sizeof(ambCopy));
-                Serial.printf("{\"type\":\"STUCK_RESOLVED\",\"rsu_id\":\"%s\",\"ambulance_id\":\"%s\",\"is_stuck\":false,\"phase\":\"NORMAL_RED\"}\n",
-                              rsuCopy, ambCopy);
-                if (deps.emitTelemetry)
-                    deps.emitTelemetry(true);
-                Serial.println(F("[RSU] Restored Autonomous RF & Cyclic Mode"));
-            }
+            if (deps.syncMisterEsp)
+                deps.syncMisterEsp(true);
             sendStateJsonResponse(deps);
         };
         server.on("/api/stuck", HTTP_GET, handleStuck);

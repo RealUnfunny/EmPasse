@@ -27,6 +27,7 @@ namespace rsu
         std::function<void(bool force)> emitTelemetry;
         std::function<void(uint8_t ttl)> broadcastRelay;
         std::function<void()> onStuckAckBeep;
+        std::function<void(bool forceImmediate)> syncMisterEsp;
     };
 
     void registerRsuHttpRoutes(RsuHttpDeps &deps);

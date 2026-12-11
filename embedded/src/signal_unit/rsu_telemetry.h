@@ -46,7 +46,9 @@ namespace rsu
         int formatTelemetryJson(char *outBuf, size_t outSize,
                                 bool isStuckAlert, bool lastRpdHigh,
                                 bool insidePerimeter, TrafficPhase phase,
-                                uint32_t lastValidNonce, uint32_t validPacketCount) const;
+                                uint32_t lastValidNonce, uint32_t validPacketCount,
+                                bool misterEspOnline = false,
+                                bool stuckEntered = false) const;
     };
 
 } // namespace rsu

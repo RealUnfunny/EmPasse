@@ -126,6 +126,7 @@ static void test_broadcast_encrypts_and_chunks_every_field(void)
     state.radioOnline = true;
     state.patientInfo = "P";
     state.criticality = "C";
+    state.clinicalReqs.clear();
     state.location = "Loc";
     state.destination = "A-DESTINATION-NAME-LONGER-THAN-FIFTY-CHARACTERS-TO-FORCE-FIVE-CHUNKS";
     state.scale = "Scale";
@@ -536,7 +537,8 @@ static void test_cli_json_set_lights_ping_and_save(void)
     TEST_ASSERT_EQUAL_STRING("OK: beaconMs=500", h.run("set beacon 500").c_str());
     TEST_ASSERT_EQUAL_STRING("Usage: set beacon <100..2000>", h.run("set beacon xyz").c_str());
 
-    TEST_ASSERT_EQUAL_STRING("OK: Strobe=OFF", h.run("lights off").c_str());
+    TEST_ASSERT_EQUAL_STRING("OK: Lightbar Mode -> OFF", h.run("lights off").c_str());
+    TEST_ASSERT_TRUE(h.state.lightMode == obu::LightMode::Off);
     TEST_ASSERT_FALSE(h.state.strobeEnabled);
     TEST_ASSERT_EQUAL_STRING("OK: Strobe=ON", h.run("lights on").c_str());
     TEST_ASSERT_TRUE(h.state.strobeEnabled);
@@ -595,6 +597,21 @@ static void test_cli_json_set_lights_ping_and_save(void)
     TEST_ASSERT_EQUAL_STRING("OK: severityLevel=1", h.run("severity 0").c_str());
     TEST_ASSERT_EQUAL_UINT8(1, h.state.severityLevel);
     TEST_ASSERT_EQUAL_STRING("Usage: severity <1..5>", h.run("severity abc").c_str());
+
+    // Voice/UI patient slot presets & clinical requirements
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, h.run("patient 1").find("STEMI"));
+    TEST_ASSERT_EQUAL_UINT8(1, h.state.activePatient);
+    TEST_ASSERT_EQUAL_UINT8(5, h.state.severityLevel);
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, h.run("req add Ventricular Assist").find("Ventricular Assist"));
+    TEST_ASSERT_EQUAL(std::string::npos, h.run("req remove Ventricular Assist").find("Ventricular Assist"));
+    h.run("{\"protocols\":\"Burn Unit\",\"severity\":3,\"patient_slot\":2,\"lights\":\"flood\"}");
+    TEST_ASSERT_EQUAL_STRING("Burn Unit", h.state.clinicalReqs.c_str());
+    TEST_ASSERT_EQUAL_UINT8(3, h.state.severityLevel);
+    TEST_ASSERT_EQUAL_UINT8(2, h.state.activePatient);
+    TEST_ASSERT_TRUE(h.state.lightMode == obu::LightMode::Flood);
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, h.run("wifi mister").find("[WIFI]"));
+    TEST_ASSERT_EQUAL_STRING(".xlsx", h.state.wifiSsid.c_str());
+    TEST_ASSERT_EQUAL_STRING("http://192.168.4.1", h.state.rsuHostUrl.c_str());
 }
 
 static void test_web_ui_escapes_html_and_hides_password(void)

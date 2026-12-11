@@ -24,6 +24,7 @@ namespace rsu
         bool isStuckAlert = false;
         bool hostStuckOverride = false;
         bool stuckAmbulanceEnteredPerimeter = false;
+        uint32_t stuckResolvedCooldownUntil = 0;
         bool manualPhaseLock = false;
         uint8_t consecutiveHits = 0;
 
@@ -40,10 +41,11 @@ namespace rsu
 
         void triggerBackendGreen(uint32_t nowMs, bool isHostStuck = false);
         void setManualPhase(TrafficPhase phase);
-        void restoreAuto(uint32_t nowMs);
+        void restoreAuto(uint32_t nowMs, bool viaYellowClearance = true);
 
         bool shouldSoundSiren() const;
         bool effectiveStuckAlert() const;
+        bool isCooldownExpired(uint32_t nowMs) const;
     };
 
 } // namespace rsu

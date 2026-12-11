@@ -39,15 +39,17 @@ namespace obu
             onBurstStart_();
         }
 
-        const std::string combinedCrit = state_.criticality.empty()
-                                             ? state_.patientInfo
-                                             : (state_.patientInfo + " | " + state_.criticality);
+        const std::string field4Text = !state_.clinicalReqs.empty()
+                                           ? state_.clinicalReqs
+                                           : (state_.criticality.empty()
+                                                  ? state_.patientInfo
+                                                  : (state_.patientInfo + " | " + state_.criticality));
         const std::string statusField = state_.isStuck ? "STUCK_OUTSIDE_RF" : state_.status;
 
         sendField(1, state_.location);
         sendField(2, state_.destination);
         sendField(3, state_.scale);
-        sendField(4, combinedCrit);
+        sendField(4, field4Text);
         sendField(5, statusField);
         sendField(6, state_.sos);
         sendField(7, state_.originCoords);

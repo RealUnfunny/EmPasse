@@ -17,10 +17,12 @@ namespace rsu
         bool lastRpdHigh = false;
         bool useRpdPerimeterGate = true;
         bool backendTalking = false;
+        bool stuckEntered = false;
         TrafficPhase currentPhase = TrafficPhase::NormalRed;
         uint32_t lastValidNonce = 0;
         uint32_t nowMs = 0;
-        const char *brokerMode = "SERVER";
+        const char *brokerMode = "HOST";
+        const char *wifiSsid = ".xlsx";
         const char *ambUnitId = "KA-01-ALS-01";
     };
 
@@ -31,6 +33,7 @@ namespace rsu
                                   bool radioOnline,
                                   bool wifiConnected,
                                   const char *rsuId,
+                                  const char *wifiSsid,
                                   uint8_t buzzerPin,
                                   SetTrafficLedsFn setLeds);
 

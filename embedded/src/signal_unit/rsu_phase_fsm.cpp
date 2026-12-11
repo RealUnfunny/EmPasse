@@ -33,48 +33,52 @@ namespace rsu
                 }
                 if (currentPhase == TrafficPhase::BackendForcedGreen)
                 {
-                    stuckAmbulanceEnteredPerimeter = true;
-                }
-                isStuckAlert = (emergState == 2) || hostStuckOverride;
-
-                if (!insidePerimeter)
-                {
                     insidePerimeter = true;
-                    preemptStartTime = nowMs;
-                    const TrafficPhase prev = currentPhase;
-
-                    if (currentPhase == TrafficPhase::BackendForcedGreen)
+                    if (!stuckAmbulanceEnteredPerimeter)
                     {
-                        // Keep BackendForcedGreen active so exit watchdog tracks stuck-pass crossing
+                        stuckAmbulanceEnteredPerimeter = true;
+                        res.emitJsonNow = true;
                     }
-                    else if (isStuckAlert && !hostStuckOverride)
+                }
+                else if (isCooldownExpired(nowMs))
+                {
+                    isStuckAlert = (emergState == 2) || hostStuckOverride;
+
+                    if (!insidePerimeter)
+                    {
+                        insidePerimeter = true;
+                        preemptStartTime = nowMs;
+                        const TrafficPhase prev = currentPhase;
+
+                        if (isStuckAlert && !hostStuckOverride)
+                        {
+                            currentPhase = TrafficPhase::StuckHoldRed;
+                        }
+                        else if (currentPhase == TrafficPhase::NormalGreen)
+                        {
+                            currentPhase = TrafficPhase::PreemptGreen;
+                        }
+                        else
+                        {
+                            currentPhase = TrafficPhase::PreemptYellowClear;
+                            phaseStartTime = nowMs;
+                        }
+
+                        res.phaseChanged = (currentPhase != prev);
+                        res.emitJsonNow = true;
+                    }
+                    else if (isStuckAlert && !hostStuckOverride && currentPhase != TrafficPhase::StuckHoldRed)
                     {
                         currentPhase = TrafficPhase::StuckHoldRed;
+                        res.phaseChanged = true;
+                        res.emitJsonNow = true;
                     }
-                    else if (currentPhase == TrafficPhase::NormalGreen)
+                    else if (!isStuckAlert && currentPhase == TrafficPhase::StuckHoldRed)
                     {
                         currentPhase = TrafficPhase::PreemptGreen;
+                        res.phaseChanged = true;
+                        res.emitJsonNow = true;
                     }
-                    else
-                    {
-                        currentPhase = TrafficPhase::PreemptYellowClear;
-                        phaseStartTime = nowMs;
-                    }
-
-                    res.phaseChanged = (currentPhase != prev);
-                    res.emitJsonNow = true;
-                }
-                else if (isStuckAlert && !hostStuckOverride && currentPhase != TrafficPhase::StuckHoldRed)
-                {
-                    currentPhase = TrafficPhase::StuckHoldRed;
-                    res.phaseChanged = true;
-                    res.emitJsonNow = true;
-                }
-                else if (!isStuckAlert && currentPhase == TrafficPhase::StuckHoldRed)
-                {
-                    currentPhase = TrafficPhase::PreemptGreen;
-                    res.phaseChanged = true;
-                    res.emitJsonNow = true;
                 }
             }
         }
@@ -133,8 +137,8 @@ namespace rsu
         {
             if (stuckAmbulanceEnteredPerimeter)
             {
-                // Ambulance came back into RF range after stuck request and has now exited perimeter
-                if (nowMs - lastPerimeterRxTime > kWatchdogTimeoutMs)
+                // Ambulance entered RF range, crossed intersection, and has now exited perimeter
+                if (nowMs - lastPerimeterRxTime > kPerimeterExitMs)
                 {
                     restoreAuto(nowMs);
                     res.phaseChanged = true;
@@ -236,6 +240,7 @@ namespace rsu
         manualPhaseLock = true;
         insidePerimeter = false;
         stuckAmbulanceEnteredPerimeter = false;
+        stuckResolvedCooldownUntil = 0;
         hostStuckOverride = isHostStuck;
         isStuckAlert = isHostStuck;
         consecutiveHits = 0;
@@ -250,17 +255,22 @@ namespace rsu
         currentPhase = phase;
     }
 
-    void PhaseController::restoreAuto(uint32_t nowMs)
+    void PhaseController::restoreAuto(uint32_t nowMs, bool viaYellowClearance)
     {
+        const bool wasGreen = (currentPhase == TrafficPhase::BackendForcedGreen ||
+                               currentPhase == TrafficPhase::PreemptGreen ||
+                               currentPhase == TrafficPhase::NormalGreen);
         manualPhaseLock = false;
         insidePerimeter = false;
         isStuckAlert = false;
         hostStuckOverride = false;
         stuckAmbulanceEnteredPerimeter = false;
+        stuckResolvedCooldownUntil = nowMs + kStuckResolvedCooldownMs;
         relayTriggeredMs = 0;
         relayAmbulanceEntered = false;
         consecutiveHits = 0;
-        currentPhase = TrafficPhase::NormalRed;
+        currentPhase = (viaYellowClearance && wasGreen) ? TrafficPhase::NormalYellow
+                                                        : TrafficPhase::NormalRed;
         phaseStartTime = nowMs;
     }
 
@@ -275,6 +285,12 @@ namespace rsu
     bool PhaseController::effectiveStuckAlert() const
     {
         return isStuckAlert || hostStuckOverride;
+    }
+
+    bool PhaseController::isCooldownExpired(uint32_t nowMs) const
+    {
+        return stuckResolvedCooldownUntil == 0 ||
+               static_cast<int32_t>(nowMs - stuckResolvedCooldownUntil) >= 0;
     }
 
 } // namespace rsu

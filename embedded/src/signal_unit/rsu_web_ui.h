@@ -25,8 +25,8 @@ button:disabled{opacity:.55;cursor:not-allowed}
 input{width:100%;padding:10px;border-radius:10px;border:1px solid #374151;background:#121418;color:#fff;margin-top:6px}
 .muted{font-size:11px;color:#9ca3af}
 </style></head><body><div class='wrap'>
-<div class='card'><div class='hdr'><div><div style='font-weight:800;font-size:15px'>GREEN CORRIDOR TMC</div>
-<div class='muted'>Signal RSU Local Host Failover Console</div></div>
+<div class='card'><div class='hdr'><div><div style='font-weight:800;font-size:15px'>GREEN CORRIDOR RSU</div>
+<div class='muted'>Linked to Mister ESP Host (.xlsx)</div></div>
 <span class='badge' id='modeBadge'>HOST MODE</span></div></div>
 <div class='card'><div class='lbl'>Live Intersection &amp; Ambulance State</div>
 <div class='grid'>

@@ -13,7 +13,7 @@ namespace rsu
     namespace
     {
         constexpr char kNvsNamespace[] = "gcor_rsu";
-        constexpr uint32_t kWifiConnectTimeoutMs = 10000;
+        constexpr uint32_t kWifiConnectTimeoutMs = 6000;
     } // namespace
 
     void loadConfigFromNvs(RsuRuntimeConfig &cfg, RsuTelemetryStore &telemetry)
@@ -24,13 +24,14 @@ namespace rsu
         std::strncpy(telemetry.rsuNodeId, id.c_str(), sizeof(telemetry.rsuNodeId) - 1);
         telemetry.rsuNodeId[sizeof(telemetry.rsuNodeId) - 1] = '\0';
 
-        cfg.wifiSsid = prefs.getString("ssid", "42.zip");
-        cfg.wifiPass = prefs.getString("pass", "sivandroid");
+        cfg.wifiSsid = prefs.getString("ssid", ".xlsx");
+        cfg.wifiPass = prefs.getString("pass", "welcomee");
 
-        const String bmode = prefs.getString("bmode", "SERVER");
+        const String bmode = prefs.getString("bmode", "HOST");
         std::strncpy(telemetry.brokerMode, bmode.c_str(), sizeof(telemetry.brokerMode) - 1);
         telemetry.brokerMode[sizeof(telemetry.brokerMode) - 1] = '\0';
 
+        cfg.misterHostUrl = prefs.getString("mhost", "http://192.168.4.1");
         cfg.rfChannel = prefs.getUChar("ch", kRfChannel);
         prefs.end();
     }
@@ -43,8 +44,22 @@ namespace rsu
         prefs.putString("ssid", cfg.wifiSsid);
         prefs.putString("pass", cfg.wifiPass);
         prefs.putString("bmode", telemetry.brokerMode);
+        prefs.putString("mhost", cfg.misterHostUrl);
         prefs.putUChar("ch", cfg.rfChannel);
         prefs.end();
+    }
+
+    String getEffectiveMisterUrl(const RsuRuntimeConfig &cfg)
+    {
+        if (cfg.misterHostUrl.length() > 0 && cfg.misterHostUrl != "auto")
+        {
+            return cfg.misterHostUrl;
+        }
+        if (WiFi.status() == WL_CONNECTED && WiFi.gatewayIP() != IPAddress(0, 0, 0, 0))
+        {
+            return "http://" + WiFi.gatewayIP().toString();
+        }
+        return "http://192.168.4.1";
     }
 
     void syncWifiIpToTelemetry(RsuTelemetryStore &telemetry)
@@ -127,23 +142,29 @@ namespace rsu
         return String(gcor::formatWifiScanJson(entries, n < 0 ? n : 0).c_str());
     }
 
-    String connectToConfiguredWifi(RsuRuntimeConfig &cfg, RsuTelemetryStore &telemetry)
+    String connectToConfiguredWifi(RsuRuntimeConfig &cfg,
+                                   RsuTelemetryStore &telemetry,
+                                   const std::function<void()> &onHttpService,
+                                   const std::function<void()> &onConnected)
     {
-        WiFi.setAutoReconnect(false);
-        MDNS.end();
-        WiFi.disconnect(false, false);
-        delay(100);
-
-        if (WiFi.getMode() != WIFI_STA)
+        if (cfg.wifiSsid.length() == 0)
         {
-            WiFi.mode(WIFI_STA);
-            delay(60);
+            return "[WIFI] No SSID configured. Run: set ssid <name>, set pass <pwd>, save, wifi connect";
         }
 
+        WiFi.setAutoReconnect(false);
+        MDNS.end();
+        WiFi.persistent(false);
+        WiFi.disconnect(true, true);
+        delay(100);
+
+        WiFi.mode(WIFI_STA);
+        WiFi.setSleep(false);
+        WiFi.setTxPower(WIFI_POWER_17dBm);
         WiFi.setAutoReconnect(true);
 
-        const char *ssids[3] = {cfg.wifiSsid.c_str(), "42.zip", "Prasanth's Pixel"};
-        const char *passes[3] = {cfg.wifiPass.c_str(), "sivandroid", "PasSWorD"};
+        const char *ssids[3] = {cfg.wifiSsid.c_str(), ".xlsx", "42.zip"};
+        const char *passes[3] = {cfg.wifiPass.c_str(), "welcomee", "sivandroid"};
 
         for (int attempt = 0; attempt < 3; attempt++)
         {
@@ -161,9 +182,13 @@ namespace rsu
 
             WiFi.begin(ssids[attempt], passes[attempt]);
             const unsigned long startWait = millis();
-            while (WiFi.status() != WL_CONNECTED && (millis() - startWait) < 6500)
+            while (WiFi.status() != WL_CONNECTED && (millis() - startWait) < kWifiConnectTimeoutMs)
             {
-                delay(200);
+                if (onHttpService)
+                {
+                    onHttpService();
+                }
+                delay(150);
                 yield();
             }
 
@@ -173,18 +198,23 @@ namespace rsu
                 cfg.wifiPass = String(passes[attempt]);
                 syncWifiIpToTelemetry(telemetry);
                 startRsuMdns();
+                if (onConnected)
+                {
+                    onConnected();
+                }
                 const String ipUrl = "http://" + WiFi.localIP().toString();
+                const String gwIp = WiFi.gatewayIP().toString();
                 Serial.println("[WIFI] Connected to " + cfg.wifiSsid + " | [RSU-WIFI-IP] " + ipUrl +
-                               " | [MDNS] http://gcor-rsu.local");
+                               " | [MISTER-ESP-GW] http://" + gwIp + " | [MDNS] http://gcor-rsu.local");
                 return "[WIFI] Connected to " + cfg.wifiSsid + " | [RSU-WIFI-IP] " + ipUrl +
-                       " (or http://gcor-rsu.local)";
+                       " | Mister ESP GW: http://" + gwIp;
             }
         }
 
         syncWifiIpToTelemetry(telemetry);
         const int st = static_cast<int>(WiFi.status());
         WiFi.disconnect(false, false);
-        return "[WIFI-ERR] Failed to connect to Wi-Fi (status=" + String(st) + "). Check SSID/password.";
+        return "[WIFI-ERR] Failed to connect to '" + cfg.wifiSsid + "' (status=" + String(st) + "). Check SSID/password.";
     }
 
 } // namespace rsu

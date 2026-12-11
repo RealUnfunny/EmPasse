@@ -40,7 +40,7 @@ namespace rsu
         const char *kHelpText =
             "[RSU-CLI] Commands: ping | test all | status | rpd on | rpd off | "
             "phase red|yellow|green|auto | led test | buzzer test | "
-            "set <ssid|pass|id|ch> <val> | save | wifi connect | wifi scan | wifi status | "
+            "wifi mister | set <ssid|pass|mister|id|ch> <val> | save | wifi connect | wifi scan | wifi status | "
             "mode <server|host> | BACKEND_GREEN[:<RSU_ID>]";
     } // namespace
 
@@ -111,12 +111,14 @@ namespace rsu
         if (lower == "ping")
         {
             const bool rfOk = deps_.isRadioOnline ? deps_.isRadioOnline() : false;
+            const bool misterOk = deps_.isMisterOnline ? deps_.isMisterOnline() : false;
             const uint32_t pkts = deps_.validPacketCount ? deps_.validPacketCount() : 0;
             const uint32_t nonce = deps_.lastValidNonce ? deps_.lastValidNonce() : 0;
             if (deps_.emitJson)
                 deps_.emitJson();
             return "PONG [" + std::string(store_.rsuNodeId) + " ONLINE] | Radio:" +
-                   (rfOk ? "OK" : "ERR") + " | Pkts:" + std::to_string(pkts) +
+                   (rfOk ? "OK" : "ERR") + " | MisterESP:" + (misterOk ? "ONLINE" : "OFFLINE") +
+                   " | Pkts:" + std::to_string(pkts) +
                    " | Nonce:#" + std::to_string(nonce) +
                    " | Phase:" + phaseName(fsm_.currentPhase);
         }
@@ -144,8 +146,10 @@ namespace rsu
         {
             const uint32_t nonce = deps_.lastValidNonce ? deps_.lastValidNonce() : 0;
             const bool rfOk = deps_.isRadioOnline ? deps_.isRadioOnline() : false;
+            const bool misterOk = deps_.isMisterOnline ? deps_.isMisterOnline() : false;
             return "[STATUS] ID:" + std::string(store_.rsuNodeId) +
                    " | Radio:" + (rfOk ? "ONLINE" : "ERR") +
+                   " | MisterESP:" + (misterOk ? "ONLINE" : "OFFLINE") +
                    " | Phase:" + phaseName(fsm_.currentPhase) +
                    " | RPD_Gate:" + (fsm_.useRpdPerimeterGate ? "ON(-64dBm)" : "OFF") +
                    " | Nonce:#" + std::to_string(nonce);
@@ -239,6 +243,11 @@ namespace rsu
             return "[RSU-CLI] Buzzer Test Complete";
         }
 
+        if (lower == "wifi mister")
+        {
+            return deps_.wifiMister ? deps_.wifiMister() : "[WIFI] Not supported in this build";
+        }
+
         if (lower == "wifi connect")
         {
             return deps_.wifiConnect ? deps_.wifiConnect() : "[WIFI] Not supported in this build";
@@ -314,6 +323,10 @@ namespace rsu
                     if (key == "pass")
                     {
                         return deps_.setWifiPass ? deps_.setWifiPass(val) : "OK: wifiPass updated";
+                    }
+                    if (key == "mister")
+                    {
+                        return deps_.setMisterUrl ? deps_.setMisterUrl(val) : "OK: misterHostUrl=" + val;
                     }
                     if (key == "ch")
                     {

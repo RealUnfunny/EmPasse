@@ -17,7 +17,8 @@ namespace obu
         AesEncryptor &operator=(const AesEncryptor &) = delete;
 
         void encryptBlock(uint8_t outCipher[16], uint32_t nonce,
-                          uint8_t emergencyState, uint8_t severityLevel = 0x01) const;
+                          uint8_t emergencyState, uint8_t severityLevel = 0x01,
+                          uint8_t activePatient = 0x01) const;
 
     private:
         struct Impl;

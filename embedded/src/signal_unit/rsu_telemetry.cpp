@@ -170,7 +170,9 @@ namespace rsu
     int RsuTelemetryStore::formatTelemetryJson(char *outBuf, size_t outSize,
                                                bool isStuckAlert, bool lastRpdHigh,
                                                bool insidePerimeter, TrafficPhase phase,
-                                               uint32_t lastValidNonce, uint32_t validPacketCount) const
+                                               uint32_t lastValidNonce, uint32_t validPacketCount,
+                                               bool misterEspOnline,
+                                               bool stuckEntered) const
     {
         char idCopy[24];
         char ambIdCopy[32];
@@ -217,15 +219,17 @@ namespace rsu
             "{\"type\":\"RSU_TELEMETRY\",\"rsu_id\":\"%s\",\"ambulance_id\":\"%s\",\"location\":\"%s\",\"destination\":\"%s\","
             "\"origin_coords\":\"%s\",\"dest_coords\":\"%s\",\"scale\":\"%s\","
             "\"criticality\":\"%s\",\"status\":\"%s\",\"sos\":\"%s\","
-            "\"is_stuck\":%s,\"rpd_high\":%s,\"inside_perimeter\":%s,"
-            "\"phase\":\"%s\",\"broker_mode\":\"%s\",\"rsu_ip\":\"%s\",\"nonce\":%lu,\"seq\":%lu}",
+            "\"is_stuck\":%s,\"rpd_high\":%s,\"inside_perimeter\":%s,\"stuck_entered\":%s,"
+            "\"phase\":\"%s\",\"broker_mode\":\"%s\",\"rsu_ip\":\"%s\",\"mister_esp\":%s,\"nonce\":%lu,\"seq\":%lu}",
             idCopy, ambIdCopy, locCopy, destCopy, ocCopy, dcCopy, scCopy, critCopy, stCopy, sosCopy,
             isStuckAlert ? "true" : "false",
             lastRpdHigh ? "true" : "false",
             insidePerimeter ? "true" : "false",
+            stuckEntered ? "true" : "false",
             phaseName(phase),
             modeCopy,
             ipCopy,
+            misterEspOnline ? "true" : "false",
             static_cast<unsigned long>(lastValidNonce),
             static_cast<unsigned long>(validPacketCount));
     }

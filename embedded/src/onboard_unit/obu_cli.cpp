@@ -178,25 +178,74 @@ namespace obu
             return false;
         }
 
+        int extractJsonInt(const std::string &json, const std::string &key, int fallbackVal)
+        {
+            const std::string pattern = "\"" + key + "\"";
+            size_t pos = json.find(pattern);
+            if (pos == std::string::npos)
+            {
+                return fallbackVal;
+            }
+            pos += pattern.size();
+            while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos])))
+            {
+                ++pos;
+            }
+            if (pos >= json.size() || json[pos] != ':')
+            {
+                return fallbackVal;
+            }
+            ++pos;
+            while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos])))
+            {
+                ++pos;
+            }
+            if (pos >= json.size() || !std::isdigit(static_cast<unsigned char>(json[pos])))
+            {
+                return fallbackVal;
+            }
+            return std::atoi(json.c_str() + pos);
+        }
+
+        void applyPatientPreset(TelemetryState &state, const CliDeps &deps, uint8_t slot)
+        {
+            state.activePatient = slot;
+            if (slot == 1)
+            {
+                state.severityLevel = 5;
+                state.scale = "Level 5";
+                state.patientInfo = "HR 144 | SpO2 86% | STEMI Cardiac Arrest";
+                state.clinicalReqs = "Cath Lab activation (STEMI), ICU bed needed";
+            }
+            else if (slot == 2)
+            {
+                state.severityLevel = 4;
+                state.scale = "Level 4";
+                state.patientInfo = "HR 118 | SpO2 92% | Polytrauma";
+                state.clinicalReqs = "High priority trauma, O-Negative blood units";
+            }
+            else
+            {
+                state.severityLevel = 2;
+                state.scale = "Level 2";
+                state.patientInfo = "HR 88 | SpO2 98% | Stable Fracture";
+                state.clinicalReqs = "Stretcher & spinal board";
+            }
+            if (deps.broadcast)
+            {
+                deps.broadcast();
+            }
+        }
+
         const char *kHelpText =
             "Available OBU Shell Commands:\n"
+            "  wifi mister         - Connect directly to Mister ESP (.xlsx / welcomee)\n"
             "  set ssid <WIFI> | set pass <PASS> | save | wifi connect | wifi scan | wifi status\n"
-            "  mode <server|host> | set rsuip <http://192.168.x.x> | stuck <on|off>\n"
-            "  mode <off|strobe|flood> | lights <on|off> | siren <on|off> | sos <on|off>\n"
-            "  severity <1..5>     - Set patient triage severity level (1-5)\n"
-            "  ping                - Emit RF PING + telemetry burst\n"
-            "  test all            - Run OBU LED/buzzer/nRF24/AES self-test\n"
-            "  status              - Show WiFi, RF link, Mode, AES-128 nonce & patient state\n"
-            "  logs / dmesg        - Print ESP32 kernel & nRF24 hardware ring buffer\n"
-            "  set <k> <v>         - Set <id|ssid|pass|rsuip|pa|ch|beacon> <value>\n"
-            "  pa <0|1|2|3>        - Set RF perimeter power (0=MIN/Foil, 1=LOW, 2=HIGH, 3=MAX/303m)\n"
-            "  stuck <on|off>      - Trigger/clear Out-of-Radio-Perimeter bottleneck alert\n"
-            "  gps <lat,lng>       - Update live ambulance GPS coordinates\n"
-            "  patient <text>      - Update patient triage string\n"
-            "  dest <hospital>     - Update destination hospital name\n"
-            "  aes test            - Verify hardware AES-128 ECB encryption roundtrip\n"
-            "  backend status      - Check backend server relay queue status\n"
-            "  clear               - Clear terminal viewport";
+            "  mode <server|host> | set rsuip <http://192.168.4.1> | stuck <on|off>\n"
+            "  patient <1|2|3|txt> | severity <1..5> | req add <text> | req remove <text>\n"
+            "  mode <off|strobe|flood> | lights <off|strobe|flood|on> | siren <on|off> | sos <on|off>\n"
+            "  ping | test all | status | logs / dmesg | gps <lat,lng> | dest <hospital>\n"
+            "  aes test | backend status | clear";
     } // namespace
 
     ObuCli::ObuCli(TelemetryState &state, EventLog &log, CliDeps deps)
@@ -222,8 +271,15 @@ namespace obu
             const std::string oc = extractJsonStr(j, "origin_coords");
             const std::string dc = extractJsonStr(j, "dest_coords");
             const std::string vit = extractJsonStr(j, "vitals");
+            const std::string prot = extractJsonStr(j, "protocols");
             const std::string sos = extractJsonStr(j, "sos");
-            const std::string lm = extractJsonStr(j, "light_mode");
+            std::string lm = extractJsonStr(j, "light_mode");
+            if (lm.empty())
+            {
+                lm = extractJsonStr(j, "lights");
+            }
+            const int sev = extractJsonInt(j, "severity", -1);
+            const int pat = extractJsonInt(j, "patient_slot", -1);
             bool routeUpdated = false;
             if (!loc.empty() && state_.location != loc)
             {
@@ -249,6 +305,19 @@ namespace obu
             {
                 state_.patientInfo = vit;
                 state_.criticality.clear();
+            }
+            if (!prot.empty())
+            {
+                state_.clinicalReqs = prot;
+            }
+            if (sev >= 1 && sev <= 5)
+            {
+                state_.severityLevel = static_cast<uint8_t>(sev);
+                state_.scale = "Level " + std::to_string(sev);
+            }
+            if (pat >= 1 && pat <= 3)
+            {
+                state_.activePatient = static_cast<uint8_t>(pat);
             }
             if (!lm.empty())
             {
@@ -349,6 +418,10 @@ namespace obu
             lvl = std::max(1, std::min(5, lvl));
             state_.severityLevel = static_cast<uint8_t>(lvl);
             state_.scale = "Level " + std::to_string(lvl);
+            if (deps_.broadcast)
+            {
+                deps_.broadcast();
+            }
             return "OK: severityLevel=" + std::to_string(state_.severityLevel);
         }
 
@@ -425,7 +498,7 @@ namespace obu
         if (startsWith(lower, "lights "))
         {
             const std::string arg = trim(lower.substr(7));
-            if (arg == "strobe" || arg == "flood")
+            if (arg == "off" || arg == "strobe" || arg == "flood")
             {
                 applyLightMode(state_, deps_, arg);
                 if (deps_.broadcast)
@@ -439,7 +512,7 @@ namespace obu
                 state_.strobeEnabled = true;
                 return "OK: Strobe=ON";
             }
-            if (arg == "off" || arg == "0")
+            if (arg == "0")
             {
                 state_.strobeEnabled = false;
                 if (deps_.turnOffLeds)
@@ -479,6 +552,65 @@ namespace obu
                 deps_.broadcast();
             }
             return std::string("OK: Hardware Light/Siren Mode -> ") + lightModeName(state_.lightMode);
+        }
+
+        if (lower == "wifi mister")
+        {
+            if (deps_.wifiMister)
+            {
+                return deps_.wifiMister();
+            }
+            state_.wifiSsid = ".xlsx";
+            state_.wifiPass = "welcomee";
+            state_.rsuHostUrl = "http://192.168.4.1";
+            if (deps_.saveConfig)
+            {
+                deps_.saveConfig();
+            }
+            return deps_.wifiConnect ? deps_.wifiConnect() : "[WIFI] Mister ESP profile saved";
+        }
+
+        if (startsWith(lower, "req add "))
+        {
+            const std::string item = trim(rawCmd.substr(8));
+            if (!item.empty() && state_.clinicalReqs.find(item) == std::string::npos)
+            {
+                if (!state_.clinicalReqs.empty())
+                {
+                    state_.clinicalReqs += ", ";
+                }
+                state_.clinicalReqs += item;
+            }
+            if (deps_.broadcast)
+            {
+                deps_.broadcast();
+            }
+            return "OK: protocols=" + state_.clinicalReqs;
+        }
+
+        if (startsWith(lower, "req remove "))
+        {
+            const std::string item = trim(rawCmd.substr(11));
+            if (!item.empty())
+            {
+                auto eraseAll = [](std::string &target, const std::string &pat)
+                {
+                    size_t p = 0;
+                    while ((p = target.find(pat)) != std::string::npos)
+                    {
+                        target.erase(p, pat.size());
+                    }
+                };
+                eraseAll(state_.clinicalReqs, ", " + item);
+                eraseAll(state_.clinicalReqs, item + ", ");
+                eraseAll(state_.clinicalReqs, item);
+                state_.clinicalReqs = trim(state_.clinicalReqs);
+            }
+            if (deps_.broadcast)
+            {
+                deps_.broadcast();
+            }
+            return "OK: protocols=" + state_.clinicalReqs;
         }
 
         if (lower == "wifi connect")
@@ -695,6 +827,14 @@ namespace obu
         if (startsWith(lower, "patient "))
         {
             const std::string arg = trim(rawCmd.substr(8));
+
+            if (arg == "1" || arg == "2" || arg == "3")
+            {
+                const uint8_t slot = static_cast<uint8_t>(arg[0] - '0');
+                applyPatientPreset(state_, deps_, slot);
+                return "OK: Patient #" + std::to_string(slot) + " -> LVL " +
+                       std::to_string(state_.severityLevel) + " (" + state_.clinicalReqs + ")";
+            }
 
             if (!arg.empty())
             {

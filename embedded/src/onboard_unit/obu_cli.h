@@ -31,6 +31,7 @@ namespace obu
         std::function<void()> muteBuzzer;
         std::function<void()> turnOffLeds;
         std::function<std::string()> wifiConnect;
+        std::function<std::string()> wifiMister;
         std::function<std::string()> wifiScan;
         std::function<bool()> isWifiConnected;
         std::function<std::string()> wifiIp;

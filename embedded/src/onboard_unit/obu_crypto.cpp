@@ -44,10 +44,12 @@ namespace obu
     }
 
     void AesEncryptor::encryptBlock(uint8_t outCipher[16], uint32_t nonce,
-                                    uint8_t emergencyState, uint8_t severityLevel) const
+                                    uint8_t emergencyState, uint8_t severityLevel,
+                                    uint8_t activePatient) const
     {
         uint8_t plain[16];
         buildControlPlaintext(kAuthSalt, nonce, emergencyState, severityLevel, plain);
+        plain[10] = activePatient;
         // Mode 1 = encrypt (matches MBEDTLS_AES_ENCRYPT / ESP_AES_ENCRYPT)
         esp_aes_crypt_ecb(&impl_->ctx, 1, plain, outCipher);
     }
@@ -98,10 +100,12 @@ namespace obu
     }
 
     void AesEncryptor::encryptBlock(uint8_t outCipher[16], uint32_t nonce,
-                                    uint8_t emergencyState, uint8_t severityLevel) const
+                                    uint8_t emergencyState, uint8_t severityLevel,
+                                    uint8_t activePatient) const
     {
         uint8_t plain[16];
         buildControlPlaintext(kAuthSalt, nonce, emergencyState, severityLevel, plain);
+        plain[10] = activePatient;
         mbedtls_aes_crypt_ecb(&impl_->ctx, MBEDTLS_AES_ENCRYPT, plain, outCipher);
     }
 

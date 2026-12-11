@@ -179,9 +179,9 @@ static void test_rsu_phase_fsm_preemption_stuck_and_backend_green(void)
     const auto timeoutExit = fsm.tick(25000 + rsu::kMaxPreemptMs + 1);
     TEST_ASSERT_TRUE(timeoutExit.phaseChanged);
     TEST_ASSERT_FALSE(fsm.manualPhaseLock);
-    TEST_ASSERT_TRUE(fsm.currentPhase == rsu::TrafficPhase::NormalRed);
+    TEST_ASSERT_TRUE(fsm.currentPhase == rsu::TrafficPhase::NormalYellow);
 
-    // Backend green while outside -> ambulance enters RF perimeter -> exits -> auto-restores
+    // Backend green while outside -> ambulance enters RF perimeter -> weak RPD=0 packets don't block exit -> auto-restores
     fsm.triggerBackendGreen(26000, true);
     TEST_ASSERT_FALSE(fsm.insidePerimeter);
     fsm.onPacketVerified(1, true, 26300);
@@ -189,30 +189,37 @@ static void test_rsu_phase_fsm_preemption_stuck_and_backend_green(void)
     TEST_ASSERT_TRUE(fsm.insidePerimeter);
     TEST_ASSERT_TRUE(fsm.stuckAmbulanceEnteredPerimeter);
     TEST_ASSERT_TRUE(fsm.currentPhase == rsu::TrafficPhase::BackendForcedGreen);
-    const auto autoExit = fsm.tick(26500 + rsu::kWatchdogTimeoutMs + 1);
+    // RPD=0 packet once outside -64 dBm perimeter does not refresh lastPerimeterRxTime
+    fsm.onPacketVerified(1, false, 27000);
+    const auto autoExit = fsm.tick(26500 + rsu::kPerimeterExitMs + 1);
     TEST_ASSERT_TRUE(autoExit.phaseChanged);
     TEST_ASSERT_FALSE(fsm.manualPhaseLock);
     TEST_ASSERT_FALSE(fsm.insidePerimeter);
     TEST_ASSERT_FALSE(fsm.hostStuckOverride);
     TEST_ASSERT_FALSE(fsm.stuckAmbulanceEnteredPerimeter);
-    TEST_ASSERT_TRUE(fsm.currentPhase == rsu::TrafficPhase::NormalRed);
+    TEST_ASSERT_TRUE(fsm.currentPhase == rsu::TrafficPhase::NormalYellow);
 
-    // Backend green even when ambulance was previously inside RF range resets entry tracking
+    // Cooldown prevents immediate re-preemption within 8s of PASS-COMPLETE
+    fsm.onPacketVerified(1, true, 31000);
+    fsm.onPacketVerified(1, true, 31100);
+    TEST_ASSERT_FALSE(fsm.insidePerimeter);
+
+    // After 8s cooldown, backend green even when ambulance was previously inside RF range resets entry tracking
     // and requires fresh 2-hit approach + exit before auto-restoring
-    fsm.onPacketVerified(1, true, 30000);
-    fsm.onPacketVerified(1, true, 30100);
+    fsm.onPacketVerified(1, true, 40000);
+    fsm.onPacketVerified(1, true, 40100);
     TEST_ASSERT_TRUE(fsm.insidePerimeter);
-    fsm.triggerBackendGreen(30200, true);
+    fsm.triggerBackendGreen(40200, true);
     TEST_ASSERT_FALSE(fsm.insidePerimeter);
     TEST_ASSERT_FALSE(fsm.stuckAmbulanceEnteredPerimeter);
-    TEST_ASSERT_FALSE(fsm.tick(30200 + rsu::kWatchdogTimeoutMs + 1).phaseChanged);
-    fsm.onPacketVerified(1, true, 33000);
-    fsm.onPacketVerified(1, true, 33100);
+    TEST_ASSERT_FALSE(fsm.tick(40200 + rsu::kPerimeterExitMs + 1).phaseChanged);
+    fsm.onPacketVerified(1, true, 44000);
+    fsm.onPacketVerified(1, true, 44100);
     TEST_ASSERT_TRUE(fsm.insidePerimeter);
     TEST_ASSERT_TRUE(fsm.stuckAmbulanceEnteredPerimeter);
-    const auto inRangeExit = fsm.tick(33100 + rsu::kWatchdogTimeoutMs + 1);
+    const auto inRangeExit = fsm.tick(44100 + rsu::kPerimeterExitMs + 1);
     TEST_ASSERT_TRUE(inRangeExit.phaseChanged);
-    TEST_ASSERT_TRUE(fsm.currentPhase == rsu::TrafficPhase::NormalRed);
+    TEST_ASSERT_TRUE(fsm.currentPhase == rsu::TrafficPhase::NormalYellow);
 }
 
 static void test_rsu_cli_commands_and_backend_target(void)

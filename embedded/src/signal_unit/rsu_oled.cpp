@@ -12,74 +12,43 @@ namespace rsu
                                   bool radioOnline,
                                   bool wifiConnected,
                                   const char *rsuId,
+                                  const char *wifiSsid,
                                   uint8_t buzzerPin,
                                   SetTrafficLedsFn setLeds)
     {
+        (void)wifiConnected;
+        (void)rsuId;
         if (oledReady)
         {
-            // Stage 1: Animated Corridor Highway Chevrons & Signal Beacon Lock (~1.4s)
-            for (int f = 0; f < 22; f++)
+            // Crisp ~0.65s Corridor + Radar Sweep intro
+            for (int f = 0; f < 14; f++)
             {
                 display.clearDisplay();
-                display.drawLine(14, 63, 48, 22, SSD1306_WHITE);
-                display.drawLine(114, 63, 80, 22, SSD1306_WHITE);
-
-                for (int c = 0; c < 3; c++)
-                {
-                    const int y = 58 - ((f * 3 + c * 14) % 38);
-                    const int halfW = map(y, 20, 60, 8, 28);
-                    display.drawLine(64 - halfW, y + 5, 64, y, SSD1306_WHITE);
-                    display.drawLine(64, y, 64 + halfW, y + 5, SSD1306_WHITE);
-                }
-
-                display.fillRect(0, 0, 128, 13, SSD1306_WHITE);
+                display.fillRect(0, 0, 128, 12, SSD1306_WHITE);
                 display.setTextColor(SSD1306_BLACK, SSD1306_WHITE);
                 display.setTextSize(1);
-                display.setCursor(16, 3);
+                display.setCursor(16, 2);
                 display.print(F("GREEN CORRIDOR"));
-                display.display();
 
-                if (setLeds)
-                {
-                    const int p = (f / 4) % 3;
-                    setLeds(p == 0, p == 1, p == 2);
-                }
-                delay(65);
-            }
-
-            // Stage 2: Expanding Dual-Ring Perimeter Radar Sweep (~1.4s)
-            for (int step = 0; step < 24; step++)
-            {
-                const int r1 = 4 + ((step * 3) % 24);
-                const int r2 = 4 + (((step + 4) * 3) % 24);
-                display.clearDisplay();
-                display.drawCircle(64, 34, r1, SSD1306_WHITE);
-                display.drawCircle(64, 34, r2, SSD1306_WHITE);
-                display.fillCircle(64, 34, 2, SSD1306_WHITE);
-
-                const float angle = step * 0.32f;
-                display.drawLine(64, 34,
-                                 64 + static_cast<int>(std::cos(angle) * 24),
-                                 34 + static_cast<int>(std::sin(angle) * 24),
+                const int r1 = 4 + ((f * 3) % 20);
+                display.drawCircle(64, 38, r1, SSD1306_WHITE);
+                display.fillCircle(64, 38, 2, SSD1306_WHITE);
+                const float angle = f * 0.45f;
+                display.drawLine(64, 38,
+                                 64 + static_cast<int>(std::cos(angle) * 20),
+                                 38 + static_cast<int>(std::sin(angle) * 20),
                                  SSD1306_WHITE);
-
-                display.setTextColor(SSD1306_WHITE);
-                display.setTextSize(1);
-                display.setCursor(14, 1);
-                display.print(F("V2X RADAR LOCKING"));
-                display.setCursor(22, 56);
-                display.print(F("RUNNING POST..."));
                 display.display();
 
                 if (setLeds)
                 {
-                    const int p = (step / 3) % 3;
+                    const int p = (f / 2) % 3;
                     setLeds(p == 0, p == 1, p == 2);
                 }
-                delay(60);
+                delay(45);
             }
 
-            // Stage 3: Extended Hardware Power-On Self-Test (POST) Report Screen
+            // Compact POST Summary Screen (~0.7s)
             display.clearDisplay();
             display.fillRect(0, 0, 128, 12, SSD1306_WHITE);
             display.setTextColor(SSD1306_BLACK, SSD1306_WHITE);
@@ -88,28 +57,22 @@ namespace rsu
             display.print(F("RSU HARDWARE POST"));
 
             display.setTextColor(SSD1306_WHITE);
-            display.setCursor(2, 15);
-            display.print(F("1.OLED/LEDS : PASS"));
-            display.setCursor(2, 25);
-            display.print(radioOnline ? F("2.nRF24 RF  : PASS") : F("2.nRF24 RF  : FAIL"));
-            display.setCursor(2, 35);
-            display.print(wifiConnected ? F("3.WIFI STA  : PASS") : F("3.WIFI STA  : WAIT"));
-            display.setCursor(2, 45);
-            display.print(F("4.AES-128   : PASS"));
-            display.setCursor(2, 55);
-            display.print(F("ID: "));
-            display.print(rsuId ? rsuId : "RSU-HAL-01");
+            display.setCursor(2, 16);
+            display.print(F("OLED/LEDS : PASS"));
+            display.setCursor(2, 27);
+            display.print(radioOnline ? F("nRF24 RF  : PASS") : F("nRF24 RF  : FAIL"));
+            display.setCursor(2, 38);
+            display.print(F("WIFI SSID : "));
+            display.print(wifiSsid ? wifiSsid : ".xlsx");
+            display.setCursor(2, 49);
+            display.print(F("AES-128   : PASS"));
             display.display();
         }
 
         digitalWrite(buzzerPin, HIGH);
-        delay(65);
+        delay(55);
         digitalWrite(buzzerPin, LOW);
-        delay(50);
-        digitalWrite(buzzerPin, HIGH);
-        delay(85);
-        digitalWrite(buzzerPin, LOW);
-        delay(2800);
+        delay(700);
         if (setLeds)
         {
             setLeds(true, false, false);
@@ -150,9 +113,8 @@ namespace rsu
             display.fillRect(0, 0, 128, 12, SSD1306_WHITE);
             display.setTextColor(SSD1306_BLACK, SSD1306_WHITE);
             display.setCursor(4, 2);
-            display.print(std::strcmp(st.brokerMode, "HOST") == 0
-                              ? F(">> HOST VERIFIED GRN")
-                              : F(">> VOID BACKEND GREEN"));
+            display.print(st.stuckEntered ? F(">> CROSSING: HOLD GRN")
+                                          : F(">> STUCK: WAIT AMB"));
         }
         else if (st.currentPhase == TrafficPhase::StuckHoldRed)
         {
@@ -199,7 +161,10 @@ namespace rsu
         display.print(F("NET:"));
         if (st.wifiConnected)
         {
-            display.print(st.brokerMode);
+            char ssidShort[7];
+            std::strncpy(ssidShort, st.wifiSsid ? st.wifiSsid : st.brokerMode, 6);
+            ssidShort[6] = '\0';
+            display.print(ssidShort);
             if (backendTalking)
             {
                 display.print((animTick % 2 == 0) ? F(" ^v") : F(" v^"));
@@ -207,7 +172,7 @@ namespace rsu
         }
         else
         {
-            display.print(F("RF-ONLY"));
+            display.print(F("SCAN.."));
         }
 
         display.setCursor(0, 45);

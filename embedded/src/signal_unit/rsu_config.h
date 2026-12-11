@@ -43,6 +43,8 @@ namespace rsu
     // Timing & perimeter state machine constants
     // -----------------------------------------------------------------------------
     constexpr uint32_t kWatchdogTimeoutMs = 2200;
+    constexpr uint32_t kPerimeterExitMs = 3500;
+    constexpr uint32_t kStuckResolvedCooldownMs = 8000;
     constexpr uint32_t kYellowClearanceMs = 2500;
     constexpr uint32_t kMaxPreemptMs = 35000;
     constexpr uint32_t kRelayHoldMs = 18000;

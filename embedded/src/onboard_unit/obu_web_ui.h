@@ -56,9 +56,9 @@ namespace obu
             "<form action='/save' method='POST'>";
 
         html += "<label>Ambulance Unit ID</label><input name='ambId' value='" + escapeHtmlAttr(state.ambId) + "'>";
-        html += "<label>Wi-Fi Hotspot SSID (Primary Link)</label><input name='ssid' value='" + escapeHtmlAttr(state.wifiSsid) + "'>";
-        html += "<label>Wi-Fi Hotspot Password (leave blank to keep)</label><input type='password' name='pass' value=''>";
-        html += "<label>Shared RSU Host URL</label><input name='rsuip' value='" + escapeHtmlAttr(state.rsuHostUrl) + "'>";
+        html += "<label>Wi-Fi Hotspot SSID (Mister ESP: .xlsx)</label><input name='ssid' value='" + escapeHtmlAttr(state.wifiSsid) + "'>";
+        html += "<label>Wi-Fi Hotspot Password (Mister ESP: welcomee)</label><input type='password' name='pass' value=''>";
+        html += "<label>Mister ESP / RSU Host URL</label><input name='rsuip' value='" + escapeHtmlAttr(state.rsuHostUrl) + "'>";
         html += "<label>RF Perimeter Power (0=Foil/MIN, 3=303m/MAX)</label><input type='number' min='0' max='3' name='pa' value='" + std::to_string(static_cast<int>(state.paLevel)) + "'>";
         html += "<label>RF Channel (1-125)</label><input type='number' min='1' max='125' name='ch' value='" + std::to_string(state.rfChannel) + "'>";
         html += "<label>Beacon Interval (ms)</label><input type='number' min='100' max='2000' name='bms' value='" + std::to_string(state.beaconMs) + "'>";
