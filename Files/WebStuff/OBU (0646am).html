@@ -133,6 +133,23 @@
         inset 0 1px 0 rgba(255, 255, 255, 0.45) !important;
     }
 
+    /* Voice Command Active Listening Pulse */
+    @keyframes voicePulseRing {
+      0%, 100% {
+        box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.65), 0 0 22px rgba(56, 189, 248, 0.55);
+      }
+      50% {
+        box-shadow: 0 0 0 8px rgba(56, 189, 248, 0), 0 0 28px rgba(56, 189, 248, 0.8);
+      }
+    }
+
+    .voice-listening-active {
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.92) 0%, rgba(37, 99, 235, 0.95) 100%) !important;
+      border: 1px solid rgba(186, 230, 253, 0.9) !important;
+      color: #ffffff !important;
+      animation: voicePulseRing 1.3s infinite ease-in-out;
+    }
+
     /* Beacons & Siren Glow */
     @keyframes strobeBlue {
       0%, 100% {
@@ -490,9 +507,27 @@
     </div>
   </header>
 
+  <!-- Floating Voice Command Status Pill (Appears next to Taskbar while Listening/Parsing) -->
+  <div id="voiceCommandFeedbackPill"
+    class="hidden fixed right-24 top-1/2 -translate-y-1/2 z-50 liquid-glass-elevated rounded-2xl px-4 py-3 max-w-xs flex flex-col gap-1 pointer-events-none transition-all">
+    <div class="flex items-center gap-2">
+      <i id="voiceFeedbackIcon" class="fa-solid fa-microphone-lines text-sky-400 text-xs"></i>
+      <span id="voiceFeedbackStatus" class="text-[10px] font-mono font-extrabold uppercase tracking-wider text-sky-300">Listening...</span>
+    </div>
+    <p id="voiceFeedbackTranscript" class="text-xs font-semibold text-white leading-snug break-words">Speak a command...</p>
+  </div>
+
   <!-- Right-Side Liquid Glass Taskbar Pill -->
   <nav id="compactTaskbarDock" aria-label="Menu Taskbar"
     class="flex fixed right-3.5 top-1/2 -translate-y-1/2 z-50 liquid-location-glass rounded-full p-2 flex-col items-center gap-3">
+    <button type="button" id="dockBtnVoice"
+      onclick="toggleVoiceCommand()"
+      aria-pressed="false"
+      class="w-14 h-14 rounded-full liquid-pill flex items-center justify-center text-sky-300 hover:text-white transition-all"
+      title="Voice Command (Web Speech + Groq)">
+      <i id="dockBtnVoiceIcon" class="fa-solid fa-microphone text-lg"></i>
+    </button>
+    <div class="w-8 h-px bg-white/15"></div>
     <button type="button" id="dockBtnDestination"
       onmouseenter="openCompactMenu('destination')"
       onclick="toggleCompactMenu('destination')"
@@ -797,6 +832,8 @@
       VITE_MAPBOX_ACCESS_TOKEN: 'pk.eyJ1IjoicHJhc2gtMDIwNCIsImEiOiJjbXg3NDBwMmMwNWpyMnlwcnRwODRodnBkIn0.bfqZoSY4rcidRYhA3ohLFg',
       MAPBOX_STYLE_URL: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json',
       MAPBOX_3D_STYLE_URL: 'mapbox://styles/prash-0204/cmx780kp900ex01qq2gis3hhj',
+      GROQ_API_KEY: localStorage.getItem('gc_groq_api_key') || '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',
+      GROQ_MODEL: 'openai/gpt-oss-20b',
       FALLBACK_DARK_STYLE: {
         version: 8,
         name: 'Tactical Dark Night',
@@ -1051,6 +1088,7 @@
       initSirenLongPressHandlers();
       initCompactTaskbarHoverHandlers();
       initObuTerminal();
+      initVoiceCommandEngine();
       updateClock();
       setInterval(updateClock, 1000);
       setInterval(simulateLiveVitals, 2800);
@@ -1077,6 +1115,552 @@
         }
       });
     });
+
+    // =========================================================================
+    // VOICE COMMAND ENGINE (WEB SPEECH API + GROQ WHISPER -> GROQ INSTANT JSON)
+    // =========================================================================
+    let speechRecognitionInstance = null;
+    let isVoiceListening = false;
+    let voiceFeedbackHideTimer = null;
+    let useGroqWhisperFallback = false;
+    let whisperMediaRecorder = null;
+    let whisperMediaStream = null;
+    let whisperAudioChunks = [];
+    let whisperAudioContext = null;
+    let whisperSilenceMonitorId = null;
+
+    function showVoiceFeedbackPill(statusText, transcriptText, mode = 'listening') {
+      const pill = document.getElementById('voiceCommandFeedbackPill');
+      const statusEl = document.getElementById('voiceFeedbackStatus');
+      const transcriptEl = document.getElementById('voiceFeedbackTranscript');
+      const iconEl = document.getElementById('voiceFeedbackIcon');
+      if (!pill || !statusEl || !transcriptEl) return;
+
+      if (voiceFeedbackHideTimer) {
+        clearTimeout(voiceFeedbackHideTimer);
+        voiceFeedbackHideTimer = null;
+      }
+
+      statusEl.textContent = statusText;
+      transcriptEl.textContent = transcriptText;
+
+      if (iconEl) {
+        if (mode === 'error') {
+          iconEl.className = 'fa-solid fa-circle-exclamation text-red-400 text-xs';
+          statusEl.className = 'text-[10px] font-mono font-extrabold uppercase tracking-wider text-red-400';
+        } else if (mode === 'success') {
+          iconEl.className = 'fa-solid fa-circle-check text-emerald-400 text-xs';
+          statusEl.className = 'text-[10px] font-mono font-extrabold uppercase tracking-wider text-emerald-300';
+        } else if (mode === 'processing') {
+          iconEl.className = 'fa-solid fa-spinner fa-spin text-sky-400 text-xs';
+          statusEl.className = 'text-[10px] font-mono font-extrabold uppercase tracking-wider text-sky-300';
+        } else {
+          iconEl.className = 'fa-solid fa-microphone-lines text-sky-400 text-xs';
+          statusEl.className = 'text-[10px] font-mono font-extrabold uppercase tracking-wider text-sky-300';
+        }
+      }
+
+      pill.classList.remove('hidden');
+
+      if (mode === 'success' || mode === 'error') {
+        voiceFeedbackHideTimer = setTimeout(() => {
+          pill.classList.add('hidden');
+        }, 3600);
+      }
+    }
+
+    function setVoiceButtonVisualState(listening) {
+      isVoiceListening = Boolean(listening);
+      const btn = document.getElementById('dockBtnVoice');
+      const icon = document.getElementById('dockBtnVoiceIcon');
+      if (btn) {
+        btn.setAttribute('aria-pressed', String(isVoiceListening));
+        btn.className = isVoiceListening
+          ? 'w-14 h-14 rounded-full voice-listening-active flex items-center justify-center text-white transition-all'
+          : 'w-14 h-14 rounded-full liquid-pill flex items-center justify-center text-sky-300 hover:text-white transition-all';
+      }
+      if (icon) {
+        icon.className = isVoiceListening
+          ? 'fa-solid fa-microphone-lines text-lg'
+          : 'fa-solid fa-microphone text-lg';
+      }
+    }
+
+    function initVoiceCommandEngine() {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        useGroqWhisperFallback = true;
+        return;
+      }
+
+      speechRecognitionInstance = new SpeechRec();
+      speechRecognitionInstance.lang = 'en-IN';
+      speechRecognitionInstance.interimResults = true;
+      speechRecognitionInstance.continuous = false;
+      speechRecognitionInstance.maxAlternatives = 1;
+
+      speechRecognitionInstance.onstart = () => {
+        setVoiceButtonVisualState(true);
+        showVoiceFeedbackPill('Listening...', 'Speak an OBU command...', 'listening');
+      };
+
+      speechRecognitionInstance.onresult = (event) => {
+        let interimTranscript = '';
+        let finalTranscript = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const piece = event.results[i][0].transcript;
+          if (event.results[i].isFinal) {
+            finalTranscript += piece;
+          } else {
+            interimTranscript += piece;
+          }
+        }
+
+        if (interimTranscript) {
+          showVoiceFeedbackPill('Listening...', `"${interimTranscript.trim()}"`, 'listening');
+        }
+
+        if (finalTranscript.trim()) {
+          const cleanText = finalTranscript.trim();
+          appendObuTerm(`[VOICE-STT] "${cleanText}"`, 'text-sky-300');
+          processVoiceTranscriptWithGroq(cleanText);
+        }
+      };
+
+      speechRecognitionInstance.onerror = (event) => {
+        setVoiceButtonVisualState(false);
+        if (event.error === 'aborted') return;
+        if (event.error === 'network' || event.error === 'service-not-allowed') {
+          useGroqWhisperFallback = true;
+          appendObuTerm(`[VOICE] Browser Speech API (${event.error}) unavailable; switching to Groq Whisper audio capture...`, 'text-amber-300');
+          startGroqWhisperVoiceCapture();
+          return;
+        }
+        const msg = event.error === 'no-speech'
+          ? 'No speech detected. Tap mic and try again.'
+          : `Speech recognition error: ${event.error}`;
+        showVoiceFeedbackPill('Voice Error', msg, 'error');
+        appendObuTerm(`[VOICE-ERR] ${msg}`, 'text-red-400');
+      };
+
+      speechRecognitionInstance.onend = () => {
+        if (!whisperMediaRecorder || whisperMediaRecorder.state !== 'recording') {
+          setVoiceButtonVisualState(false);
+        }
+      };
+    }
+
+    function stopGroqWhisperAudioResources() {
+      if (whisperSilenceMonitorId) {
+        cancelAnimationFrame(whisperSilenceMonitorId);
+        whisperSilenceMonitorId = null;
+      }
+      if (whisperAudioContext) {
+        try { whisperAudioContext.close(); } catch (e) {}
+        whisperAudioContext = null;
+      }
+      if (whisperMediaStream) {
+        try { whisperMediaStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+        whisperMediaStream = null;
+      }
+    }
+
+    async function startGroqWhisperVoiceCapture() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showVoiceFeedbackPill('Mic Unavailable', 'Microphone access is not supported in this context.', 'error');
+        return;
+      }
+
+      try {
+        whisperAudioChunks = [];
+        whisperMediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+        const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
+          .find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+
+        whisperMediaRecorder = preferredMime
+          ? new MediaRecorder(whisperMediaStream, { mimeType: preferredMime })
+          : new MediaRecorder(whisperMediaStream);
+
+        whisperMediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) {
+            whisperAudioChunks.push(e.data);
+          }
+        };
+
+        whisperMediaRecorder.onstop = async () => {
+          setVoiceButtonVisualState(false);
+          const mimeType = whisperMediaRecorder?.mimeType || 'audio/webm';
+          stopGroqWhisperAudioResources();
+
+          if (!whisperAudioChunks.length) {
+            showVoiceFeedbackPill('Voice Error', 'No audio captured. Tap mic and speak.', 'error');
+            return;
+          }
+
+          const audioBlob = new Blob(whisperAudioChunks, { type: mimeType });
+          whisperAudioChunks = [];
+          await transcribeAudioWithGroqWhisper(audioBlob);
+        };
+
+        whisperMediaRecorder.start(200);
+        setVoiceButtonVisualState(true);
+        showVoiceFeedbackPill('Listening (Whisper)...', 'Speak command now (auto-stops when you pause, or tap mic to send)...', 'listening');
+
+        // Auto-stop after 1.3s of silence once speech starts (or max 8s)
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          whisperAudioContext = new AudioCtx();
+          const source = whisperAudioContext.createMediaStreamSource(whisperMediaStream);
+          const analyser = whisperAudioContext.createAnalyser();
+          analyser.fftSize = 512;
+          source.connect(analyser);
+          const dataArray = new Uint8Array(analyser.fftSize);
+
+          const startTime = performance.now();
+          let speechDetected = false;
+          let silenceStart = null;
+
+          const monitorSilence = () => {
+            if (!whisperMediaRecorder || whisperMediaRecorder.state !== 'recording') return;
+            analyser.getByteTimeDomainData(dataArray);
+            let sumSq = 0;
+            for (let i = 0; i < dataArray.length; i++) {
+              const norm = (dataArray[i] - 128) / 128;
+              sumSq += norm * norm;
+            }
+            const rms = Math.sqrt(sumSq / dataArray.length);
+            const now = performance.now();
+
+            if (rms > 0.025) {
+              speechDetected = true;
+              silenceStart = null;
+            } else if (speechDetected) {
+              if (!silenceStart) silenceStart = now;
+              else if (now - silenceStart > 1300) {
+                try { whisperMediaRecorder.stop(); } catch (e) {}
+                return;
+              }
+            }
+
+            if (now - startTime > 8000) {
+              try { whisperMediaRecorder.stop(); } catch (e) {}
+              return;
+            }
+
+            whisperSilenceMonitorId = requestAnimationFrame(monitorSilence);
+          };
+          whisperSilenceMonitorId = requestAnimationFrame(monitorSilence);
+        }
+      } catch (err) {
+        stopGroqWhisperAudioResources();
+        setVoiceButtonVisualState(false);
+        showVoiceFeedbackPill('Mic Error', err.message || 'Microphone permission denied.', 'error');
+        appendObuTerm(`[VOICE-ERR] ${err.message}`, 'text-red-400');
+      }
+    }
+
+    async function transcribeAudioWithGroqWhisper(audioBlob) {
+      showVoiceFeedbackPill('Transcribing...', 'Converting voice audio via Groq Whisper...', 'processing');
+      try {
+        const ext = (audioBlob.type || '').includes('mp4') ? 'm4a' : ((audioBlob.type || '').includes('ogg') ? 'ogg' : 'webm');
+        const formData = new FormData();
+        formData.append('file', audioBlob, `command.${ext}`);
+        formData.append('model', 'whisper-large-v3-turbo');
+        formData.append('language', 'en');
+        formData.append('response_format', 'json');
+
+        const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${window.APP_CONFIG.GROQ_API_KEY}`
+          },
+          body: formData
+        });
+
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          const detail = errBody?.error?.message ? `: ${errBody.error.message}` : '';
+          throw new Error(`Groq Whisper HTTP ${res.status}${detail}`);
+        }
+
+        const result = await res.json();
+        const transcript = (result.text || '').trim();
+        if (!transcript) {
+          showVoiceFeedbackPill('No Speech', 'Could not hear a command. Try again.', 'error');
+          return;
+        }
+
+        appendObuTerm(`[VOICE-STT] "${transcript}"`, 'text-sky-300');
+        await processVoiceTranscriptWithGroq(transcript);
+      } catch (err) {
+        showVoiceFeedbackPill('Transcription Error', err.message || 'Whisper request failed', 'error');
+        appendObuTerm(`[VOICE-ERR] ${err.message}`, 'text-red-400');
+      }
+    }
+
+    function toggleVoiceCommand() {
+      if (whisperMediaRecorder && whisperMediaRecorder.state === 'recording') {
+        try { whisperMediaRecorder.stop(); } catch (e) {}
+        return;
+      }
+
+      if (useGroqWhisperFallback) {
+        startGroqWhisperVoiceCapture();
+        return;
+      }
+
+      if (!speechRecognitionInstance) {
+        initVoiceCommandEngine();
+        if (!speechRecognitionInstance) {
+          useGroqWhisperFallback = true;
+          startGroqWhisperVoiceCapture();
+          return;
+        }
+      }
+
+      if (isVoiceListening) {
+        try { speechRecognitionInstance.stop(); } catch (e) {}
+        setVoiceButtonVisualState(false);
+        const pill = document.getElementById('voiceCommandFeedbackPill');
+        if (pill) pill.classList.add('hidden');
+      } else {
+        try {
+          speechRecognitionInstance.start();
+        } catch (e) {
+          try { speechRecognitionInstance.stop(); } catch (err) {}
+          setTimeout(() => {
+            try { speechRecognitionInstance.start(); } catch (err2) {}
+          }, 120);
+        }
+      }
+    }
+
+    async function processVoiceTranscriptWithGroq(transcriptText) {
+      showVoiceFeedbackPill('Parsing Command...', `"${transcriptText}"`, 'processing');
+
+      const systemPrompt = [
+        'You are the ultra-low-latency command parser for an Ambulance On-Board Unit (OBU).',
+        'Convert the user voice transcript into a single valid JSON object matching ONLY the existing OBU UI buttons and controls.',
+        'Allowed JSON keys (omit any key not requested by the user):',
+        '- "lights": "OFF" | "STROBE" | "FLOOD"',
+        '- "stuck": true | false',
+        '- "severity": 1 | 2 | 3 | 4 | 5',
+        '- "add_requirements": array of exact strings from ["ICU bed needed","Stroke team & CT ready","Cath Lab activation (STEMI)","Ventilator on standby","Pediatric resuscitation bay","High priority trauma","O-Negative blood units","Defibrillator / Cardiac monitor","Burn unit isolation","Oxygen required (High-Flow)","Orthopedic surgical team","Stretcher & spinal board"]',
+        '- "remove_requirements": array of exact strings from the same list',
+        '- "destination_id": "manipal_old_airport" | "sakra_bellandur" | "manipal_whitefield" | "hal_aerospace_hosp"',
+        '- "destination_query": string (only if destination is a custom hospital/place not in destination_id)',
+        '- "recalculate_route": true',
+        '- "camera_3d": true | false',
+        '- "camera_recenter": true',
+        '- "map_theme": "DARK" | "LIGHT" | "TOGGLE"',
+        '- "terminal": "OPEN" | "CLOSE" | "TOGGLE"',
+        '- "panel": "destination" | "vitals" | "lights" | "close"',
+        '- "summary": short 3-6 word confirmation string',
+        'Return ONLY raw JSON.'
+      ].join('\n');
+
+      try {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${window.APP_CONFIG.GROQ_API_KEY}`
+          },
+          body: JSON.stringify({
+            model: window.APP_CONFIG.GROQ_MODEL || 'openai/gpt-oss-20b',
+            temperature: 0.1,
+            max_completion_tokens: 400,
+            reasoning_effort: 'low',
+            include_reasoning: false,
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: transcriptText }
+            ]
+          })
+        });
+
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          const detail = errBody?.error?.message ? `: ${errBody.error.message}` : '';
+          throw new Error(`Groq API HTTP ${res.status}${detail}`);
+        }
+
+        const data = await res.json();
+        const rawJsonStr = data?.choices?.[0]?.message?.content || '{}';
+        const parsedCmd = JSON.parse(rawJsonStr);
+
+        appendObuTerm(`[VOICE-JSON] ${JSON.stringify(parsedCmd)}`, 'text-emerald-300 font-semibold');
+        await executeParsedVoiceCommand(parsedCmd, transcriptText);
+      } catch (err) {
+        showVoiceFeedbackPill('Command Failed', err.message || 'Groq parsing error', 'error');
+        appendObuTerm(`[VOICE-ERR] ${err.message}`, 'text-red-400');
+      }
+    }
+
+    async function executeParsedVoiceCommand(cmd, rawTranscript) {
+      if (!cmd || typeof cmd !== 'object') return;
+      const appliedActions = [];
+
+      // 1. Emergency Lightbar Controls
+      if (cmd.lights && ['OFF', 'STROBE', 'FLOOD'].includes(String(cmd.lights).toUpperCase())) {
+        const targetLight = String(cmd.lights).toUpperCase();
+        setLightMode(targetLight, true);
+        appliedActions.push(`Lightbar -> ${targetLight}`);
+      }
+
+      // 2. Stuck in Traffic Alert
+      if (typeof cmd.stuck === 'boolean') {
+        setAmbulanceStuckState(cmd.stuck, 'voice command');
+        appliedActions.push(`Stuck Alert -> ${cmd.stuck ? 'ON' : 'OFF'}`);
+      }
+
+      // 3. Clinical & Resource Requirements
+      if (Array.isArray(cmd.add_requirements)) {
+        cmd.add_requirements.forEach(req => {
+          const match = CLINICAL_REQUIREMENTS_DB.find(r => r.label.toLowerCase() === String(req).toLowerCase());
+          if (match) {
+            addClinicalRequirement(match.label);
+            appliedActions.push(`+${match.label}`);
+          }
+        });
+      }
+      if (Array.isArray(cmd.remove_requirements)) {
+        cmd.remove_requirements.forEach(req => {
+          const match = CLINICAL_REQUIREMENTS_DB.find(r => r.label.toLowerCase() === String(req).toLowerCase());
+          if (match) {
+            removeClinicalRequirement(match.label);
+            appliedActions.push(`-${match.label}`);
+          }
+        });
+      }
+
+      // 4. Emergency Criticality Level (1-5)
+      if (typeof cmd.severity === 'number' && cmd.severity >= 1 && cmd.severity <= 5) {
+        const lvl = Math.round(cmd.severity);
+        setSeverityLevel(lvl);
+        appliedActions.push(`Criticality -> LVL ${lvl}`);
+      }
+
+      // 5. Destination Selection & Route Recalculation
+      if (cmd.destination_id && HOSPITALS_DB.some(h => h.id === cmd.destination_id)) {
+        selectDestinationHospital(cmd.destination_id);
+        const hObj = HOSPITALS_DB.find(h => h.id === cmd.destination_id);
+        appliedActions.push(`Dest -> ${hObj ? hObj.name : cmd.destination_id}`);
+      } else if (cmd.destination_query && String(cmd.destination_query).trim().length > 1) {
+        const q = String(cmd.destination_query).trim();
+        const presetMatch = HOSPITALS_DB.find(h => h.name.toLowerCase().includes(q.toLowerCase()));
+        if (presetMatch) {
+          selectDestinationHospital(presetMatch.id);
+          appliedActions.push(`Dest -> ${presetMatch.name}`);
+        } else {
+          try {
+            const token = window.APP_CONFIG.VITE_MAPBOX_ACCESS_TOKEN;
+            const originState = getLiveAmbulanceOriginState();
+            const prox = `${originState.coord[1]},${originState.coord[0]}`;
+            const geoRes = await fetch(`https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(q)}.json?proximity=${prox}&country=in&limit=1&access_token=${token}`);
+            if (geoRes.ok) {
+              const geoData = await geoRes.json();
+              const feat = geoData?.features?.[0];
+              if (feat) {
+                const [lng, lat] = feat.center;
+                const distKm = calculateDistanceKm(originState.coord[0], originState.coord[1], lat, lng);
+                const estMins = Math.max(2, Math.round((parseFloat(distKm) / 42) * 60));
+                selectCustomDestination({
+                  id: 'voice_' + feat.id,
+                  name: feat.text || q,
+                  address: feat.place_name || q,
+                  distance: `${distKm} km`,
+                  etaMins: estMins,
+                  coord: [lat, lng]
+                });
+                appliedActions.push(`Dest -> ${feat.text || q}`);
+              }
+            }
+          } catch (e) {}
+        }
+      }
+
+      if (cmd.recalculate_route === true) {
+        requestNewRoute();
+        appliedActions.push('Route Recalculated');
+      }
+
+      // 6. Camera 3D / 2D & Recenter Controls
+      if (typeof cmd.camera_3d === 'boolean') {
+        if (cmd.camera_3d) {
+          enable3DView(true, true);
+          appliedActions.push('3D View');
+        } else {
+          disable3DView();
+          appliedActions.push('2D View');
+        }
+      }
+      if (cmd.camera_recenter === true) {
+        recenterCameraBehindAmbulance();
+        appliedActions.push('Camera Recentered');
+      }
+
+      // 7. Map Theme Toggle
+      if (cmd.map_theme) {
+        const themeCmd = String(cmd.map_theme).toUpperCase();
+        if (themeCmd === 'TOGGLE' || (themeCmd === 'DARK' && !isDarkMapTheme) || (themeCmd === 'LIGHT' && isDarkMapTheme)) {
+          toggleObuMapTheme();
+          appliedActions.push(`Theme -> ${isDarkMapTheme ? 'Dark' : 'Light'}`);
+        }
+      }
+
+      // 8. System Terminal & Floating Panels
+      if (cmd.terminal) {
+        const termCmd = String(cmd.terminal).toUpperCase();
+        if (termCmd === 'TOGGLE' || (termCmd === 'OPEN' && !isObuTerminalOpen) || (termCmd === 'CLOSE' && isObuTerminalOpen)) {
+          toggleObuTerminal();
+          appliedActions.push(`Terminal -> ${isObuTerminalOpen ? 'Open' : 'Closed'}`);
+        }
+      }
+      if (cmd.panel) {
+        const p = String(cmd.panel).toLowerCase();
+        if (p === 'close') {
+          closeCompactMenus();
+          appliedActions.push('Closed Menu');
+        } else if (['destination', 'vitals', 'lights'].includes(p)) {
+          openCompactMenu(p);
+          appliedActions.push(`Opened ${p}`);
+        }
+      }
+
+      // 9. Dispatch Parsed JSON Command to Backend & Sync Frontend State
+      const backendVoicePayload = {
+        type: 'VOICE_COMMAND_JSON',
+        ambulance_id: obuAmbulanceId,
+        transcript: rawTranscript,
+        parsed_command: cmd,
+        timestamp: Date.now()
+      };
+
+      if (obuSocketConnected && obuSocket && obuSocket.readyState === WebSocket.OPEN) {
+        try { obuSocket.send(JSON.stringify(backendVoicePayload)); } catch (e) {}
+      }
+      if (obuFleetChannel) {
+        try { obuFleetChannel.postMessage(backendVoicePayload); } catch (e) {}
+      }
+      if (obuWifiHostUrl) {
+        try {
+          fetch(`${obuWifiHostUrl}/api/telemetry`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(backendVoicePayload)
+          }).catch(() => {});
+        } catch (e) {}
+      }
+      broadcastObuTelemetryPacket(true);
+
+      const confirmationText = appliedActions.length > 0
+        ? appliedActions.join(' • ')
+        : (cmd.summary || `Parsed: ${JSON.stringify(cmd)}`);
+      showVoiceFeedbackPill('Command Executed', confirmationText, 'success');
+    }
 
     // =========================================================================
     // OBU HARDWARE, SERIAL USB, WEBSOCKET & TERMINAL FUNCTIONS
